@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """OpenTutor — Zero-dependency adaptive learning harness engine.
 
-Implements LearnHarness's core deterministic machinery in pure Python 3 stdlib:
-  - Teaching & probing session state machine (probe -> plan -> teach) with
-    pre-committed answers/explanations, derived plan-node progress, node
-    mastery diagnostics, compact resume briefs, and disk-backed extraction
-    context.
+Implements OpenTutor's deterministic state and knowledge-graph machinery in pure Python 3 stdlib:
+  - Adaptive teaching & calibration session state machine (probe -> plan -> teach)
+    supporting multi-modal teaching beats (`session teach`: exposition, visual-model,
+    worked-example, demonstration, co-practice, inquiry, synthesis, dialogue) alongside
+    pre-committed checks/prompts (`session pose` / `session answer`), derived plan-node
+    progress, pedagogical rhythm advisories, compact resume briefs, and disk-backed
+    extraction context.
   - Bracket/quote-aware Mermaid DAG plan parser, cycle detector, structural
     analyzer, topological layer builder, and terminal-friendly ASCII/Unicode
     renderer.
@@ -54,6 +56,19 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 MC_LETTER_RE = re.compile(r"^(?:(?:option|choice|variant|вариант)\s+)?\(?([A-Za-z])\)?[.):]?$", re.IGNORECASE)
 
 VALID_TEACH_VERDICTS = frozenset({"correct", "partial", "incorrect", "dont_know", "dismissed", "evaluated"})
+TEACH_POSE_ROLES = ("predict", "check", "inquiry", "synthesis")
+TEACH_METHODS = (
+    "exposition",
+    "visual-model",
+    "worked-example",
+    "demonstration",
+    "co-practice",
+    "inquiry",
+    "synthesis",
+    "dialogue",
+)
+DELIVERY_TEACH_METHODS = frozenset({"exposition", "visual-model", "worked-example", "demonstration"})
+MASTERY_SIGNALS = ("solid", "developing", "fragile", "misconception")
 PRACTICE_MODES = ("recall", "discrimination", "composition")
 MODE_RANK = {m: idx for idx, m in enumerate(PRACTICE_MODES)}
 PRACTICE_MODIFIERS = ("reverse", "discriminate", "probe-premises")
@@ -629,18 +644,22 @@ def derive_plan_statuses(plan: dict[str, Any] | None, steps: list[dict[str, Any]
 
 
 def compute_node_stats(plan: dict[str, Any] | None, steps: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Summarize per-plan-node predict/check counts and verdict breakdown."""
+    """Summarize per-plan-node teaching beats, modalities, prompts, and verdict breakdown."""
     if not plan:
         return {}
     stats: dict[str, dict[str, Any]] = {}
     for n in plan["nodes"]:
         stats[n["id"]] = {
             "steps": 0,
+            "teachBeats": 0,
+            "methods": {},
             "predicts": 0,
+            "inquiries": 0,
             "checks": 0,
             "open": 0,
             "verdicts": {},
             "lastCheckVerdict": None,
+            "lastMasterySignal": None,
         }
     for st in steps:
         if st.get("phase") != "teach" or st.get("status") == "dismissed":
@@ -651,9 +670,20 @@ def compute_node_stats(plan: dict[str, Any] | None, steps: list[dict[str, Any]])
         rec = stats[nid]
         rec["steps"] += 1
         role = st.get("role")
+        if role == "teach":
+            rec["teachBeats"] += 1
+            meth = st.get("method")
+            if meth:
+                rec["methods"][meth] = rec["methods"].get(meth, 0) + 1
+            sig = st.get("masterySignal")
+            if sig:
+                rec["lastMasterySignal"] = sig
+            continue
         if role == "predict":
             rec["predicts"] += 1
-        elif role == "check":
+        elif role == "inquiry":
+            rec["inquiries"] += 1
+        elif role in ("check", "synthesis"):
             rec["checks"] += 1
         if st.get("status") == "open":
             rec["open"] += 1
@@ -661,7 +691,7 @@ def compute_node_stats(plan: dict[str, Any] | None, steps: list[dict[str, Any]])
             v = (st.get("response") or {}).get("verdict")
             if v:
                 rec["verdicts"][v] = rec["verdicts"].get(v, 0) + 1
-                if role == "check":
+                if role in ("check", "synthesis"):
                     rec["lastCheckVerdict"] = v
     return stats
 
@@ -1880,17 +1910,29 @@ def build_compact_session_view(
     step_summaries = []
     for st in older:
         resp = st.get("response") or {}
-        step_summaries.append(
-            {
-                "id": st.get("id"),
-                "phase": st.get("phase"),
-                "role": st.get("role"),
-                "nodeId": st.get("node_id"),
-                "status": st.get("status"),
-                "verdict": resp.get("verdict"),
-                "diagnosis": resp.get("diagnosis") or "",
-            }
-        )
+        summary_entry: dict[str, Any] = {
+            "id": st.get("id"),
+            "phase": st.get("phase"),
+            "role": st.get("role"),
+            "nodeId": st.get("node_id"),
+            "status": st.get("status"),
+            "verdict": resp.get("verdict"),
+            "diagnosis": resp.get("diagnosis") or "",
+        }
+        if st.get("method"):
+            summary_entry["method"] = st["method"]
+        if st.get("masterySignal"):
+            summary_entry["masterySignal"] = st["masterySignal"]
+        step_summaries.append(summary_entry)
+
+    recent_methods: list[str] = []
+    for st in steps:
+        if st.get("phase") != "teach" or st.get("status") == "dismissed":
+            continue
+        label = st.get("method") if st.get("role") == "teach" else st.get("role")
+        if label:
+            recent_methods.append(str(label))
+    recent_methods = recent_methods[-6:]
 
     out: dict[str, Any] = {
         "id": rec["id"],
@@ -1904,6 +1946,7 @@ def build_compact_session_view(
         "updatedAt": rec.get("updatedAt", ""),
         "probeAssessment": rec.get("probeAssessment"),
         "totalSteps": len(steps),
+        "recentMethods": recent_methods,
         "openQuestion": _sanitize_open_step(open_q, reveal) if open_q else None,
         "olderStepSummaries": step_summaries,
         "recentSteps": [_sanitize_open_step(st, reveal) for st in recent],
@@ -1938,8 +1981,21 @@ def _render_compact_session_text(view: dict[str, Any]) -> str:
         lines.append(f"\nGoal: {pa.get('goal') or '(unspecified)'}")
         if pa.get("summary"):
             lines.append(f"Baseline: {pa['summary']}")
+        lp = pa.get("learnerProfile")
+        if lp:
+            lp_str = json.dumps(lp, ensure_ascii=False) if isinstance(lp, dict) else str(lp)
+            lines.append(f"Learner profile: {lp_str}")
     if view.get("planAscii"):
         lines.append("\n" + view["planAscii"])
+    if view.get("recentMethods"):
+        lines.append("\nRecent teaching trail: " + " -> ".join(view["recentMethods"]))
+    if not view.get("openQuestion") and view.get("recentSteps"):
+        last_st = view["recentSteps"][-1]
+        if last_st.get("role") == "teach":
+            sig = f" ({last_st['masterySignal']})" if last_st.get("masterySignal") else ""
+            lines.append(
+                f"Last beat [{last_st['id']} | {last_st.get('method')}{sig} | node: {last_st.get('node_id') or '-'}]: {last_st.get('taught', '')}"
+            )
     if view.get("openQuestion"):
         oq = view["openQuestion"]
         lines.append(
@@ -2246,23 +2302,43 @@ def cmd_session_resume(args: argparse.Namespace, data_dir: Path) -> None:
 
 
 def cmd_session_extract_context(args: argparse.Namespace, data_dir: Path) -> None:
-    """Compile verified teaching prose & step explanations from disk for Stage-1 KG extraction."""
+    """Compile verified teaching beats, prose & check explanations from disk for Stage-1 KG extraction."""
     rec = load_session(data_dir, args.session_id)
     verified_steps = []
     for st in rec.get("steps", []):
         if st.get("phase") != "teach" or st.get("status") == "dismissed":
             continue
-        item: dict[str, Any] = {
+        role = st.get("role")
+        if role == "teach":
+            item: dict[str, Any] = {
+                "id": st.get("id"),
+                "role": "teach",
+                "method": st.get("method"),
+                "nodeId": st.get("node_id"),
+                "taught": st.get("taught", ""),
+            }
+            if st.get("relatedNodes"):
+                item["relatedNodes"] = st["relatedNodes"]
+            if st.get("masterySignal"):
+                item["masterySignal"] = st["masterySignal"]
+            if st.get("evidence"):
+                item["evidence"] = st["evidence"]
+            verified_steps.append(item)
+            continue
+
+        item = {
             "id": st.get("id"),
-            "role": st.get("role"),
+            "role": role,
             "nodeId": st.get("node_id"),
             "verdict": (st.get("response") or {}).get("verdict"),
         }
+        if st.get("checkType"):
+            item["checkType"] = st["checkType"]
         if st.get("taught"):
             item["taught"] = st["taught"]
         if st.get("explanation"):
             item["explanation"] = st["explanation"]
-        if st.get("role") == "check" and st.get("correctAnswer"):
+        if role in ("check", "synthesis") and st.get("correctAnswer"):
             item["committedAnswer"] = st["correctAnswer"]
         verified_steps.append(item)
 
@@ -2296,7 +2372,14 @@ def cmd_session_extract_context(args: argparse.Namespace, data_dir: Path) -> Non
         if d["verifiedSteps"]:
             lines.append("\nVerified Teaching Steps:")
             for vs in d["verifiedSteps"]:
-                bits = [f"[{vs['id']} | {vs['nodeId']} | {vs['role']} -> {vs['verdict']}]"]
+                if vs.get("role") == "teach":
+                    tag = f"[{vs['id']} | {vs['nodeId']} | teach:{vs.get('method') or 'exposition'}"
+                    if vs.get("masterySignal"):
+                        tag += f" ({vs['masterySignal']})"
+                    tag += "]"
+                    bits = [tag]
+                else:
+                    bits = [f"[{vs['id']} | {vs['nodeId']} | {vs['role']} -> {vs.get('verdict')}]"]
                 if vs.get("taught"):
                     bits.append(f"Taught: {vs['taught']}")
                 if vs.get("explanation"):
@@ -2307,6 +2390,212 @@ def cmd_session_extract_context(args: argparse.Namespace, data_dir: Path) -> Non
         return "\n".join(lines)
 
     emit(ctx, args.format == "json", render_ctx)
+
+
+def _advancement_advisory(rec: dict[str, Any], target_node_id: str) -> str | None:
+    """Non-blocking advisory when moving forward off a node with an unresolved failed check or misconception."""
+    plan = rec.get("plan")
+    if not plan:
+        return None
+    valid_ids = {n["id"] for n in plan["nodes"]}
+    prior_teach = [
+        st
+        for st in rec.get("steps", [])
+        if st.get("phase") == "teach" and st.get("status") != "dismissed" and st.get("node_id") in valid_ids
+    ]
+    if not prior_teach:
+        return None
+    prev_node = prior_teach[-1]["node_id"]
+    if prev_node == target_node_id:
+        return None
+    if target_node_id in plan_ancestors(plan, prev_node):
+        return None
+
+    unresolved_reason: str | None = None
+    for st in prior_teach:
+        if st.get("node_id") != prev_node:
+            continue
+        role = st.get("role")
+        if role in ("check", "synthesis"):
+            v = (st.get("response") or {}).get("verdict")
+            if v in ("incorrect", "dont_know"):
+                unresolved_reason = f"last check on `{prev_node}` had verdict `{v}`"
+            elif v in ("correct", "partial"):
+                unresolved_reason = None
+        elif role == "teach":
+            sig = st.get("masterySignal")
+            if sig == "misconception":
+                unresolved_reason = f"latest signal on `{prev_node}` flagged a misconception"
+            elif sig == "solid":
+                unresolved_reason = None
+
+    if unresolved_reason:
+        return (
+            f"Advancement advisory: {unresolved_reason}. "
+            "Verify that node landed (or repair downward) before building on top of it."
+        )
+    return None
+
+
+def _pedagogical_rhythm_advisory(
+    rec: dict[str, Any],
+    incoming_role: str,
+    incoming_method: str | None = None,
+) -> str | None:
+    """Gentle non-blocking balance advisory guarding against pure monologue or rigid quiz loops."""
+    prior_teach = [
+        st for st in rec.get("steps", []) if st.get("phase") == "teach" and st.get("status") != "dismissed"
+    ]
+    if incoming_role == "teach" and incoming_method in DELIVERY_TEACH_METHODS:
+        streak = 0
+        for st in reversed(prior_teach):
+            if st.get("role") == "teach" and st.get("method") in DELIVERY_TEACH_METHODS:
+                streak += 1
+            else:
+                break
+        if streak >= 3:
+            return (
+                "Pacing advisory: 4+ consecutive delivery beats without active learner engagement — "
+                "consider weaving in co-practice, inquiry, dialogue, or a focused check soon."
+            )
+    elif incoming_role == "check":
+        streak = 0
+        for st in reversed(prior_teach):
+            if st.get("role") == "check" and (st.get("response") or {}).get("verdict") == "correct":
+                streak += 1
+            else:
+                break
+        if streak >= 3:
+            return (
+                "Variety advisory: 4+ consecutive passing checks without other modalities — "
+                "consider varying with exposition, worked examples, demonstrations, co-practice, or inquiry where appropriate."
+            )
+    return None
+
+
+def cmd_session_teach(args: argparse.Namespace, data_dir: Path) -> None:
+    """Log a non-quiz teaching beat (exposition, visual model, worked example, demo, co-practice, inquiry, synthesis, dialogue)."""
+    rec = load_session(data_dir, args.session_id)
+    if rec["kind"] != "teach":
+        raise HarnessError("`session teach` applies only to teaching sessions.")
+    ensure_session_writable(rec)
+    if rec["phase"] == "probe":
+        raise HarnessError(
+            "Cannot log a teaching beat during `probe` — conclude calibration with `session probe-done` and create a plan via `session plan` first."
+        )
+    if not rec.get("plan"):
+        raise HarnessError("No plan exists yet — run `session plan` before logging teaching beats.")
+    if active_question_of(rec) is not None:
+        raise HarnessError(
+            "A question is currently open — record or dismiss its answer via `session answer` before logging a new teaching beat."
+        )
+
+    has_flag_inputs = any(
+        val is not None
+        for val in (args.node, args.method, args.summary, args.evidence, args.mastery, args.related_nodes)
+    )
+    if (args.json is not None or args.file is not None) and has_flag_inputs:
+        raise HarnessError("Use either `--json`/`--file` OR inline flags (`--node`, `--method`, `--summary`), not both.")
+
+    if has_flag_inputs:
+        payload: dict[str, Any] = {
+            "nodeId": args.node or "",
+            "method": args.method or "",
+            "taught": args.summary or "",
+        }
+        if args.evidence is not None:
+            payload["evidence"] = args.evidence
+        if args.mastery is not None:
+            payload["masterySignal"] = args.mastery
+        if args.related_nodes:
+            payload["relatedNodes"] = [x.strip() for x in args.related_nodes.split(",") if x.strip()]
+    else:
+        payload = read_json_payload(args.json, args.file)
+        if not isinstance(payload, dict):
+            raise HarnessError("Payload must be a JSON object.")
+
+    node_id = str(payload.get("nodeId") or payload.get("node_id") or "").strip()
+    valid_ids = {n["id"] for n in rec["plan"]["nodes"]}
+    if node_id not in valid_ids:
+        raise HarnessError(
+            f"Invalid `nodeId` {node_id!r}. Must be one of: {', '.join(sorted(valid_ids))}."
+        )
+
+    method = str(payload.get("method", "")).strip()
+    if method not in TEACH_METHODS:
+        raise HarnessError(f"Invalid `method` {method!r}; expected one of: {', '.join(TEACH_METHODS)}.")
+
+    taught = str(payload.get("taught") or payload.get("summary") or "").strip()
+    if not taught:
+        raise HarnessError("`taught` (or `summary`) must be a non-empty summary of what was taught or explored.")
+
+    evidence = str(payload.get("evidence", "")).strip()
+    mastery_signal = payload.get("masterySignal")
+    if mastery_signal is not None:
+        mastery_signal = str(mastery_signal).strip()
+        if mastery_signal == "":
+            mastery_signal = None
+        elif mastery_signal not in MASTERY_SIGNALS:
+            raise HarnessError(
+                f"Invalid `masterySignal` {mastery_signal!r}; expected one of: {', '.join(MASTERY_SIGNALS)} (or null)."
+            )
+
+    related_nodes: list[str] = []
+    raw_related = payload.get("relatedNodes")
+    if raw_related is not None:
+        if not isinstance(raw_related, list):
+            raise HarnessError("`relatedNodes` must be an array of plan node IDs.")
+        for rn in raw_related:
+            rn_s = str(rn).strip()
+            if rn_s not in valid_ids:
+                raise HarnessError(
+                    f"Invalid related node {rn_s!r}. Must be one of: {', '.join(sorted(valid_ids))}."
+                )
+            if rn_s != node_id and rn_s not in related_nodes:
+                related_nodes.append(rn_s)
+
+    advisory = _advancement_advisory(rec, node_id) or _pedagogical_rhythm_advisory(rec, "teach", method)
+    if rec["phase"] == "plan":
+        rec["phase"] = "teach"
+
+    step_id = new_id("t")
+    step_rec: dict[str, Any] = {
+        "id": step_id,
+        "phase": "teach",
+        "role": "teach",
+        "method": method,
+        "node_id": node_id,
+        "taught": taught,
+        "status": "completed",
+        "loggedAt": iso_now(),
+    }
+    if related_nodes:
+        step_rec["relatedNodes"] = related_nodes
+    if evidence:
+        step_rec["evidence"] = evidence
+    if mastery_signal:
+        step_rec["masterySignal"] = mastery_signal
+
+    rec["steps"].append(step_rec)
+    save_session(data_dir, rec)
+
+    emit(
+        {
+            "ok": True,
+            "stepId": step_id,
+            "phase": rec["phase"],
+            "nodeId": node_id,
+            "method": method,
+            "masterySignal": mastery_signal,
+            "advisory": advisory,
+        },
+        args.format == "json",
+        lambda d: (
+            f"Logged teaching beat {d['stepId']} [{d['method']}] on `{d['nodeId']}`"
+            + (f" (signal: {d['masterySignal']})" if d.get("masterySignal") else "")
+            + (f"\nAdvisory: {d['advisory']}" if d.get("advisory") else "")
+        ),
+    )
 
 
 def cmd_session_pose(args: argparse.Namespace, data_dir: Path) -> None:
@@ -2346,33 +2635,17 @@ def cmd_session_pose(args: argparse.Namespace, data_dir: Path) -> None:
         if not rec.get("plan"):
             raise HarnessError("No plan exists yet — run `session plan` before posing teaching questions.")
         role = str(payload.get("role", "")).strip()
-        if role not in ("predict", "check"):
-            raise HarnessError("Teaching questions require `role`: 'predict' or 'check'.")
+        if role not in TEACH_POSE_ROLES:
+            raise HarnessError(
+                f"Teaching questions require `role` in: {', '.join(TEACH_POSE_ROLES)}."
+            )
         node_id = str(payload.get("nodeId") or payload.get("node_id") or "").strip()
         valid_ids = {n["id"] for n in rec["plan"]["nodes"]}
         if node_id not in valid_ids:
             raise HarnessError(
                 f"Invalid `nodeId` {node_id!r}. Must be one of: {', '.join(sorted(valid_ids))}."
             )
-        # Soft pedagogical check: moving forward off a node whose last check failed.
-        prior_teach = [
-            st
-            for st in rec.get("steps", [])
-            if st.get("phase") == "teach" and st.get("status") != "dismissed" and st.get("node_id") in valid_ids
-        ]
-        if prior_teach:
-            prev_node = prior_teach[-1]["node_id"]
-            if prev_node != node_id:
-                prev_checks = [
-                    st for st in prior_teach if st.get("node_id") == prev_node and st.get("role") == "check"
-                ]
-                if prev_checks:
-                    last_v = (prev_checks[-1].get("response") or {}).get("verdict")
-                    if last_v in ("incorrect", "dont_know") and node_id not in plan_ancestors(rec["plan"], prev_node):
-                        advisory = (
-                            f"Advancement advisory: last check on `{prev_node}` had verdict `{last_v}`. "
-                            "Verify that node landed (or repair downward) before building on top of it."
-                        )
+        advisory = _advancement_advisory(rec, node_id) or _pedagogical_rhythm_advisory(rec, role)
         if phase == "plan":
             rec["phase"] = "teach"
     else:
@@ -2381,6 +2654,7 @@ def cmd_session_pose(args: argparse.Namespace, data_dir: Path) -> None:
     committed_answer = str(payload.get("correctAnswer", "")).strip()
     explanation = str(payload.get("explanation", "")).strip()
     taught = str(payload.get("taught", "")).strip()
+    check_type = str(payload.get("checkType", "")).strip()
     if not committed_answer:
         raise HarnessError("Commitment rule violation: `correctAnswer` is required before posing.")
 
@@ -2442,6 +2716,8 @@ def cmd_session_pose(args: argparse.Namespace, data_dir: Path) -> None:
     }
     if taught:
         step_rec["taught"] = taught
+    if check_type:
+        step_rec["checkType"] = check_type
     rec["steps"].append(step_rec)
     save_session(data_dir, rec)
 
@@ -2573,12 +2849,24 @@ def cmd_session_probe_done(args: argparse.Namespace, data_dir: Path) -> None:
         if not isinstance(s, dict) or not str(s.get("strand", "")).strip() or not str(s.get("assessment", "")).strip():
             raise HarnessError(f"strands[{idx}] requires non-empty `strand` and `assessment`.")
 
-    rec["probeAssessment"] = {
+    probe_assessment: dict[str, Any] = {
         "goal": str(payload.get("goal", "")).strip(),
         "strands": strands,
         "summary": str(payload.get("summary", "")).strip(),
         "concludedAt": iso_now(),
     }
+    learner_profile = payload.get("learnerProfile")
+    if learner_profile is not None:
+        if isinstance(learner_profile, str):
+            lp_clean = learner_profile.strip()
+            if lp_clean:
+                probe_assessment["learnerProfile"] = lp_clean
+        elif isinstance(learner_profile, dict) and learner_profile:
+            probe_assessment["learnerProfile"] = learner_profile
+        else:
+            raise HarnessError("`learnerProfile` must be a non-empty string or object (or omitted).")
+
+    rec["probeAssessment"] = probe_assessment
     rec["phase"] = "plan"
     save_session(data_dir, rec)
     emit(
@@ -2586,7 +2874,7 @@ def cmd_session_probe_done(args: argparse.Namespace, data_dir: Path) -> None:
             "ok": True,
             "phase": "plan",
             "strandCount": len(strands),
-            "note": "Probe concluded. Now build the minimal dependency DAG via `session plan` and confirm it with the learner before teaching.",
+            "note": "Baseline calibration concluded. Build the minimal dependency DAG via `session plan` and align on the roadmap before teaching.",
         },
         args.format == "json",
         lambda d: f"Probe concluded ({d['strandCount']} strand(s)). Phase -> plan.",
@@ -2619,7 +2907,7 @@ def cmd_session_plan(args: argparse.Namespace, data_dir: Path) -> None:
     statuses = derive_plan_statuses(plan_obj, rec.get("steps", []))
     ascii_map = render_plan_ascii(plan_obj, statuses)
     confirm_hint = (
-        " Present the prose approach + ASCII map and STOP for learner confirmation before teaching step 1."
+        " Present the approach + ASCII roadmap and align with the learner before beginning."
         if rec["phase"] == "plan"
         else " Mid-lesson replan recorded silently; continue teaching."
     )
@@ -2631,7 +2919,7 @@ def cmd_session_plan(args: argparse.Namespace, data_dir: Path) -> None:
         "sinks": structure["sinks"],
         "warnings": structure["warnings"],
         "ascii": ascii_map,
-        "reminder": "Use ONLY these exact `nodeIds` on every teaching predict/check call." + confirm_hint,
+        "reminder": "Use ONLY these exact `nodeIds` on teaching beats (`session teach`) and checks/prompts (`session pose`)." + confirm_hint,
     }
     emit(
         result,
@@ -3676,7 +3964,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_new.add_argument("--kind", choices=("teach", "practice"), default="teach")
     s_new.add_argument("--title", required=True, help="Session title / learning goal label.")
     s_new.add_argument("--discipline", default="", help="Optional discipline label (e.g. physics, history, law).")
-    s_new.add_argument("--mechanic", choices=("mc", "free"), default="free", help="Default quizzing mechanic.")
+    s_new.add_argument("--mechanic", choices=("mc", "free"), default="free", help="Default format for formal checks or probes (free or mc).")
     s_new.add_argument("--targets", default="", help="Comma-separated graph proposition IDs/names for practice.")
     s_new.set_defaults(func=cmd_session_new)
 
@@ -3700,7 +3988,22 @@ def build_parser() -> argparse.ArgumentParser:
     s_ext.add_argument("session_id")
     s_ext.set_defaults(func=cmd_session_extract_context)
 
-    s_pose = ssub.add_parser("pose", help="Commit answer/explanation and open a probe, predict, or check question.")
+    s_teach = ssub.add_parser(
+        "teach",
+        help="Log a teaching beat (exposition, visual-model, worked-example, demonstration, co-practice, inquiry, synthesis, dialogue).",
+    )
+    s_teach.add_argument("session_id")
+    s_teach.add_argument("--json", default=None)
+    s_teach.add_argument("--file", default=None)
+    s_teach.add_argument("--node", default=None, help="Plan node slug covered by this beat.")
+    s_teach.add_argument("--method", choices=TEACH_METHODS, default=None, help="Pedagogical method used.")
+    s_teach.add_argument("--summary", default=None, help="Standalone summary of what was taught, demonstrated, or discovered.")
+    s_teach.add_argument("--evidence", default=None, help="Observed learner reasoning or engagement signal.")
+    s_teach.add_argument("--mastery", choices=MASTERY_SIGNALS, default=None, help="Qualitative mastery signal (solid/developing/fragile/misconception).")
+    s_teach.add_argument("--related-nodes", default=None, help="Comma-separated extra plan node slugs touched (e.g. for synthesis).")
+    s_teach.set_defaults(func=cmd_session_teach)
+
+    s_pose = ssub.add_parser("pose", help="Commit answer/criteria and open a probe, predict, inquiry, check, or synthesis prompt.")
     s_pose.add_argument("session_id")
     s_pose.add_argument("--json", default=None)
     s_pose.add_argument("--file", default=None)

@@ -387,6 +387,128 @@ class TestCrossDisciplineWorkflows(unittest.TestCase):
         doc_txt = self.cli_text("doctor")
         self.assertIn("HEALTHY", doc_txt)
 
+    def test_multimodal_adaptive_teaching_to_graph_and_practice_arc(self) -> None:
+        # Full non-Q-A-E teaching arc: fast-track calibration -> exposition + visual model ->
+        # worked example -> demonstration -> co-practice -> inquiry -> capstone synthesis -> KG -> practice
+        s = self.cli(
+            "session", "new", "--kind", "teach", "--title", "Конкурентность и Deadlock в Go", "--discipline", "CS"
+        )
+        sid = s["sessionId"]
+        self.cli(
+            "session",
+            "probe-done",
+            sid,
+            "--json",
+            json.dumps(
+                {
+                    "goal": "Уметь распознавать и предотвращать взаимные блокировки через инвариант порядка захватов",
+                    "strands": [{"strand": "Mutex & Goroutines", "assessment": "Знает синтаксис go и sync.Mutex, не знает условий Coffman"}],
+                    "learnerProfile": "Средний опыт в Go; предпочитает наглядные трассировки, живые примеры и совместный разбор.",
+                    "summary": "Начинаем с живой демонстрации зависания, затем формализуем 4 условия и порядок блокировок.",
+                }
+            ),
+        )
+        self.cli(
+            "session",
+            "plan",
+            sid,
+            "--mermaid",
+            """graph TD
+              blocking-wait[Блокирующее ожидание мьютекса] --> coffman-cycle[Цикл ожидания двух ресурсов]
+              coffman-cycle --> lock-ordering[Инвариант строгого порядка захвата]
+            """,
+        )
+
+        # Teach naturally across varied modalities without forcing a quiz on every turn
+        self.cli(
+            "session", "teach", sid,
+            "--node", "blocking-wait",
+            "--method", "demonstration",
+            "--summary", "Две горутины захватывают A->B и B->A; пошаговая трассировка показывает вечное ожидание.",
+        )
+        self.cli(
+            "session", "teach", sid,
+            "--node", "coffman-cycle",
+            "--method", "exposition",
+            "--summary", "Взаимная блокировка возможна только при одновременном выполнении четырёх условий Коффмана.",
+        )
+        self.cli(
+            "session", "teach", sid,
+            "--node", "coffman-cycle",
+            "--method", "visual-model",
+            "--summary", "Граф ожидания ресурсов (wait-for graph): deadlock эквивалентен ориентированному циклу.",
+        )
+        self.cli(
+            "session", "teach", sid,
+            "--node", "lock-ordering",
+            "--method", "worked-example",
+            "--summary", "Разобран перевод средств между счетами с сортировкой блокировок по accountID.",
+        )
+        self.cli(
+            "session", "teach", sid,
+            "--node", "lock-ordering",
+            "--method", "co-practice",
+            "--summary", "Совместно починили гонку и потенциальный deadlock в кэше с двумя шардами.",
+            "--evidence", "Ученик сам предложил фиксированный порядок по индексу шарда.",
+            "--mastery", "solid",
+        )
+
+        # Strategic capstone synthesis verification
+        self.cli(
+            "session",
+            "pose",
+            sid,
+            "--json",
+            json.dumps(
+                {
+                    "role": "synthesis",
+                    "checkType": "diagnosis",
+                    "nodeId": "lock-ordering",
+                    "format": "free",
+                    "question": "В сервисе 3 сервиса захватывают блокировки в порядке (A,B), (B,C) и (C,A). Какое условие Коффмана выполняется и как устранить риск минимальной правкой?",
+                    "correctAnswer": "Выполняется круговое ожидание (цикл A->B->C->A); достаточно поменять третий порядок на (A,C), задав строгий глобальный порядок.",
+                    "explanation": "Строгий частичный порядок ресурсов делает невозможным цикл в графе ожидания.",
+                }
+            ),
+        )
+        self.cli(
+            "session",
+            "answer",
+            sid,
+            "--json",
+            json.dumps(
+                {
+                    "answer": "Цикл A->B->C->A; меняем третий на A, потом C, чтобы разрушить круговое ожидание.",
+                    "confidence": 90,
+                    "verdict": "correct",
+                    "diagnosis": "Уверенно выводит отсутствие цикла из строгого порядка захвата.",
+                }
+            ),
+        )
+        self.cli("session", "close", sid)
+
+        # Extract context captures all multi-modal beats + synthesis check
+        ext = self.cli("session", "extract-context", sid)
+        self.assertEqual(len(ext["verifiedSteps"]), 6)
+        methods = [st.get("method") for st in ext["verifiedSteps"] if st["role"] == "teach"]
+        self.assertEqual(methods, ["demonstration", "exposition", "visual-model", "worked-example", "co-practice"])
+
+        # Merge into KG and verify healthy store
+        m = self.cli(
+            "graph", "merge", "--source", sid, "--label", "Конкурентность и Deadlock в Go", "--json",
+            json.dumps(
+                {
+                    "propositions": [
+                        {"id": "p1", "name": "Цикл в графе ожидания", "statement": "Взаимная блокировка требует наличия ориентированного цикла в графе ожидания ресурсов."},
+                        {"id": "p2", "name": "Строгий порядок захвата блокировок", "statement": "Захват всех ресурсов в едином строгом глобальном порядке исключает образование цикла ожидания."},
+                    ],
+                    "chains": [{"premises": ["p1"], "conclusion": "p2"}],
+                }
+            ),
+        )
+        self.assertEqual(m["nodesCreated"], 2)
+        self.assertIn("HEALTHY", self.cli_text("doctor"))
+
 
 if __name__ == "__main__":
     unittest.main()

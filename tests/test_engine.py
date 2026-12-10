@@ -495,6 +495,256 @@ class TestTeachingSessionMachine(EngineTestBase):
         self.assertEqual(code, 2)
         self.assertIn("Invalid ISO-8601", json.loads(err)["error"])
 
+    def test_multimodal_session_teach_workflow_and_advisories(self) -> None:
+        sid = self.run_json(
+            "session", "new", "--kind", "teach", "--title", "Virtual Memory", "--discipline", "OS"
+        )["sessionId"]
+
+        # Cannot call session teach during probe phase
+        code, _, err = self.run_cli(
+            "session", "teach", sid, "--node", "mmu", "--method", "exposition", "--summary", "Too early", expect_ok=False
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("probe-done", err)
+
+        # Fast-track calibration (0 probe questions) with learnerProfile
+        pd = self.run_json(
+            "session",
+            "probe-done",
+            sid,
+            "--json",
+            json.dumps(
+                {
+                    "goal": "Understand page tables, TLB, and process memory isolation",
+                    "strands": [{"strand": "Memory addressing", "assessment": "Novice in OS internals; knows C pointers"}],
+                    "learnerProfile": "Novice in OS kernels; learns best from exposition + diagrams + worked traces before checks.",
+                    "summary": "Start from virtual vs physical addresses using visual layouts and worked translation traces.",
+                }
+            ),
+        )
+        self.assertEqual(pd["phase"], "plan")
+
+        self.run_json(
+            "session",
+            "plan",
+            sid,
+            "--mermaid",
+            "graph TD\n  virt-addr[Virtual vs Physical Addresses] --> page-table[Page Table Translation] --> tlb[TLB Caching]",
+        )
+
+        # First `session teach` beat flips phase plan -> teach without needing a quiz!
+        t1 = self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--node",
+            "virt-addr",
+            "--method",
+            "exposition",
+            "--summary",
+            "Every process sees its own private virtual address space mapped to physical RAM frames by the MMU.",
+        )
+        self.assertEqual(t1["phase"], "teach")
+        self.assertEqual(t1["method"], "exposition")
+        self.assertIsNone(t1["advisory"])
+
+        # Subsequent delivery beats (2nd and 3rd consecutive) emit no pacing advisory yet
+        t2 = self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--node",
+            "virt-addr",
+            "--method",
+            "visual-model",
+            "--summary",
+            "ASCII diagram separating per-process virtual pages from shared physical frame slots.",
+        )
+        self.assertIsNone(t2["advisory"])
+
+        t3 = self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--json",
+            json.dumps(
+                {
+                    "nodeId": "page-table",
+                    "method": "worked-example",
+                    "summary": "Step-by-step translation of 0x2048 into physical frame #7 plus offset 0x048.",
+                }
+            ),
+        )
+        self.assertIsNone(t3["advisory"])
+
+        # 4th consecutive delivery-only beat triggers gentle non-blocking pacing advisory
+        t4 = self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--node",
+            "page-table",
+            "--method",
+            "demonstration",
+            "--summary",
+            "Contrasting trace: valid page-table entry vs unmapped page triggering a page fault.",
+        )
+        self.assertIsNotNone(t4["advisory"])
+        self.assertIn("Pacing advisory", t4["advisory"])
+
+        # Interactive co-practice beat resets delivery streak and logs qualitative mastery signal
+        t5 = self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--node",
+            "page-table",
+            "--method",
+            "co-practice",
+            "--summary",
+            "Jointly translated a 2-level address and diagnosed a permission-bit fault.",
+            "--evidence",
+            "Learner confused page offset with frame index at step 1.",
+            "--mastery",
+            "misconception",
+        )
+        self.assertIsNone(t5["advisory"])
+
+        # Moving forward to `tlb` right after a misconception on `page-table` triggers advancement advisory
+        t_premature = self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--node",
+            "tlb",
+            "--method",
+            "exposition",
+            "--summary",
+            "Preview of TLB lookup.",
+        )
+        self.assertIsNotNone(t_premature["advisory"])
+        self.assertIn("Advancement advisory", t_premature["advisory"])
+
+        # Repair on `page-table` with solid signal + cross-node relatedNodes
+        t_repair = self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--node",
+            "page-table",
+            "--method",
+            "co-practice",
+            "--summary",
+            "Re-worked offset invariance across virtual and physical frames.",
+            "--mastery",
+            "solid",
+            "--related-nodes",
+            "virt-addr",
+        )
+        self.assertIsNone(t_repair["advisory"])
+
+        # Now moving forward to `tlb` emits NO advancement advisory!
+        p_inq = self.run_json(
+            "session",
+            "pose",
+            sid,
+            "--json",
+            json.dumps(
+                {
+                    "role": "inquiry",
+                    "nodeId": "tlb",
+                    "format": "free",
+                    "question": "If every memory read requires walking a 4-level page table in RAM, what happens to latency?",
+                    "correctAnswer": "Every data access multiplies into 5 RAM accesses unless recent translations are cached on-CPU (TLB).",
+                }
+            ),
+        )
+        self.assertIsNone(p_inq["advisory"])
+        self.assertEqual(p_inq["role"], "inquiry")
+
+        # Cannot log `session teach` while a posed prompt is still open
+        code, _, err = self.run_cli(
+            "session", "teach", sid, "--node", "tlb", "--method", "dialogue", "--summary", "Blocked", expect_ok=False
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("currently open", err)
+
+        self.run_json(
+            "session", "answer", sid, "--json", json.dumps({"answer": "5x RAM lookups!", "verdict": "correct"})
+        )
+
+        # Variety advisory: 4 consecutive passing checks triggers gentle non-blocking advisory
+        for idx in range(4):
+            posed_c = self.run_json(
+                "session",
+                "pose",
+                sid,
+                "--json",
+                json.dumps(
+                    {
+                        "role": "check",
+                        "checkType": "application",
+                        "nodeId": "tlb",
+                        "format": "free",
+                        "question": f"Check {idx}",
+                        "correctAnswer": f"Ans {idx}",
+                    }
+                ),
+            )
+            if idx < 3:
+                self.assertIsNone(posed_c["advisory"])
+            else:
+                self.assertIsNotNone(posed_c["advisory"])
+                self.assertIn("Variety advisory", posed_c["advisory"])
+            self.run_json("session", "answer", sid, "--json", json.dumps({"answer": "ok", "verdict": "correct"}))
+
+        # Capstone synthesis beat + verify nodeStats, compact resume, and extract-context
+        self.run_json(
+            "session",
+            "teach",
+            sid,
+            "--node",
+            "tlb",
+            "--method",
+            "synthesis",
+            "--summary",
+            "Unified address translation pipeline: virtual address -> TLB check -> page table walk -> physical frame.",
+            "--related-nodes",
+            "virt-addr,page-table",
+            "--mastery",
+            "solid",
+        )
+        shown = self.run_json("session", "show", sid, "--compact")
+        self.assertEqual(shown["planStatuses"]["current"], "tlb")
+        self.assertEqual(sorted(shown["planStatuses"]["visited"]), ["page-table", "virt-addr"])
+        self.assertEqual(shown["nodeStats"]["page-table"]["methods"]["worked-example"], 1)
+        self.assertEqual(shown["nodeStats"]["page-table"]["methods"]["co-practice"], 2)
+        self.assertEqual(shown["nodeStats"]["page-table"]["lastMasterySignal"], "solid")
+        self.assertEqual(shown["nodeStats"]["tlb"]["inquiries"], 1)
+        self.assertEqual(shown["nodeStats"]["tlb"]["checks"], 4)
+
+        _, res_txt, _ = self.run_cli("--format", "text", "session", "resume", sid)
+        self.assertIn("Learner profile:", res_txt)
+        self.assertIn("Recent teaching trail:", res_txt)
+        self.assertIn("Last beat [", res_txt)
+
+        ext_txt = self.run_cli("--format", "text", "session", "extract-context", sid)[1]
+        self.assertIn("teach:worked-example", ext_txt)
+        self.assertIn("teach:synthesis (solid)", ext_txt)
+
+        # Validation errors: mixing flags and --json, bad method, bad mastery
+        code, _, err = self.run_cli(
+            "session", "teach", sid, "--node", "tlb", "--json", "{}", expect_ok=False
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("not both", json.loads(err)["error"])
+
+        code, _, err = self.run_cli(
+            "session", "teach", sid, "--json", json.dumps({"nodeId": "tlb", "method": "lecture-loop", "summary": "x"}), expect_ok=False
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("Invalid `method`", json.loads(err)["error"])
+
 
 class TestPracticeMachine(EngineTestBase):
     def test_practice_gates_hints_interleaving_and_retests(self) -> None:

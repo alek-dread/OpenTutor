@@ -1,15 +1,15 @@
-# Adaptive Practice — Inactive-State Retrieval & Application
+# Adaptive Practice — Inactive-State Retrieval & Independent Application
 
-Teaching produces **the click**. Practice produces **quiet availability**: held knowledge coming to mind and running reliably in unfamiliar situations *without being named first*.
+Teaching builds **the click** and coherent schemas (including through guided **co-practice** with fading support). Separate Practice builds **quiet availability**: held knowledge coming to mind and running reliably in unfamiliar situations *without being named first*.
 
 ## 1. Defining Distinction
 
-In a teaching check, the proposition was just named or derived—it is already active in working memory. In practice, the target proposition is **inactive** when the problem arrives; only features of the situation bring it to mind.
+In a teaching beat or guided co-practice, the target concept is active in working memory and scaffolding is present. In **independent practice**, the target proposition is **inactive** when the problem arrives; only structural features of the situation bring it to mind.
 
 Practice is **not**:
-- **Not an exam** (exams cheaply measure; practice constructs the demand that strengthens retrieval most).
-- **Not a teaching session** (address misconceptions with surgical nudges; drifting into mini-lectures stops practice).
-- **Not long search-puzzle training** (optimize **decision points per minute** at the learner's edge, not sprawling trick puzzles).
+- **Not an exam** (exams merely score; practice constructs the demand that strengthens retrieval most).
+- **Not full-scale lecturing** (address slips with surgical nudges; if a learner clearly lacks the underlying mental model altogether, pivot cleanly to a brief visual/worked-example repair or a Teaching session rather than grinding futile hints).
+- **Not sprawling trick-puzzle training** (optimize **decision points per minute** at the learner's edge).
 
 ## 2. Opening — Straight to Problems
 
@@ -19,7 +19,7 @@ Material arrives in two first-class ways:
    python3 -B <skill-dir>/scripts/opentutor.py session new --kind practice --title "<topic>" --targets "n_1,n_2,n_3"
    ```
 2. **Free-form / Outside problem**: a topic in the learner's own words, course material, files/PDFs (read directly with `read_file`), or a specific problem they brought. Omit `--targets` (untagged problems stand on their own).
-   - When the learner brings an **outside problem**: solve and commit `modelSolution` via `practice pose` first, run the exact same working-trace + R0–R5 hint ladder + Pause Law, and after concluding offer 1–2 fresh-surface transfer demands on the same underlying principle if they want to continue.
+   - When the learner brings an **outside problem**: solve and commit `modelSolution` via `practice pose` first, run the same working-trace + R0–R5 hint ladder + Pause Law, and after concluding offer 1–2 fresh-surface transfer demands on the same underlying principle if they want to continue.
 
 **Law**: As soon as material exists, pose the first problem immediately—at most one short orientation line before it. Never run a warm-up interview; calibrate through the opening problems.
 
@@ -72,7 +72,7 @@ Before showing anything to the learner:
      "modelSolution": "Step 1: ... Step 2: ... Final result: ..."
    }'
    ```
-5. Present ONLY the problem statement (with a one-line prompt inviting their working trace / attempt) and **STOP**.
+5. Present ONLY the problem statement (with a natural invitation to share their approach/attempt) and **STOP**.
 
 ## 6. Working Traces & The Hint Ladder (R0–R5)
 
@@ -97,18 +97,18 @@ Extract **moves**, not just final text: which ideas deployed, in what order, and
   1. State the verdict plainly (no softening).
   2. Localize the **first break** without giving away the correction.
   3. Give the smallest nudge that lets the learner make the next move, then **STOP and wait**.
-  4. A wrong attempt is **never** permission to reveal the solution or conclude the problem. Stay while productive yield remains.
-- **Right claimed answer**: confirm plainly, credit the load-bearing moves in one crisp line, and conclude.
+  4. A wrong attempt is **never** permission to unilaterally reveal the solution or end the problem. Stay while productive yield remains.
+- **Right claimed answer**: confirm plainly, credit the load-bearing moves crisply, and conclude.
 - **Classify every miss** when concluding:
   - `cue` — nothing came to mind
   - `discrimination` — a confusable rival won
   - `execution` — right concept, wrong application/step
   - `careless` — mechanical slip with intact reasoning
-  - `structural` — underlying misconception (repair with surgical nudges, not a full lecture)
+  - `structural` — underlying mental model is missing or broken. During the post-problem pause, offer either a brief **worked-example / visual repair** before continuing practice, or a clean pivot to a Teaching session (`plan-and-teach.md`) so the learner isn't trapped grinding hints on unlearned foundations.
 
 ## 8. Concluding & The Pause Law
 
-Conclude ONLY when the learner solves the problem correctly OR explicitly asks to move on / give up / skip. Never infer surrender from mistakes, attempts, or frustration.
+Conclude ONLY when the learner solves the problem correctly OR explicitly asks to move on / give up / skip / switch to teaching. Never infer surrender from mistakes or attempts.
 - Use `"solved"` ONLY when zero hints were used.
 - Use `"solvedWithHints"` whenever any hint rung (`R0`–`R5`) was given (engine enforces honest verdicts).
 - Use `"surrendered"` when the learner gives up; `"movedOn"` when moving past unsolved; `"dismissed"` ONLY when discarding a flawed/off-scope problem (does not count as a miss or enter the retest queue unless `"retest": true`).
@@ -126,7 +126,7 @@ python3 -B <skill-dir>/scripts/opentutor.py practice conclude <session-id> --jso
 **THE PAUSE LAW (Non-Negotiable):**
 1. Reveal the pre-committed `modelSolution` verbatim (unless dismissed and learner declined reveal) plus a brief closing note on their work.
 2. **END YOUR TURN.** Never pose the next problem in the concluding turn.
-3. During the pause, answer any follow-up questions about the just-finished problem surgically and stop after each answer.
+3. During the pause, answer any follow-up questions about the just-finished problem clearly (or do a brief micro-repair if a `structural` gap surfaced) and stop after each answer.
 4. Pose the next problem ONLY when the learner explicitly moves on (`"next"`, `"ready"`, `"another"`, etc.).
 
 ## 9. Session Arc
@@ -140,5 +140,5 @@ python3 -B <skill-dir>/scripts/opentutor.py practice conclude <session-id> --jso
 - Never announce the target proposition.
 - Never reveal what the learner can still generate (one rung per request, verification before correction).
 - Never re-ask in the same surface or issue same-target blocks.
-- Never drift into full re-teaching during practice.
+- Never silently turn practice into an unrequested marathon lecture—offer a clean pause repair or Teach pivot if a structural gap appears.
 - Never pose a new problem without explicit learner go-ahead after concluding.

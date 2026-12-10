@@ -33,7 +33,7 @@ Use this exact three-stage pipeline for **both** extracting from a teaching sess
    python3 -B <skill-dir>/scripts/opentutor.py --format text session extract-context <session-id>
    ```
 2. Extract ONLY **new** propositions (`p1`, `p2`, ...) and **chains** (`premises` + `conclusion` referencing local IDs `"p1"` OR existing digest IDs `"n_..."` verbatim):
-   - **Teaching-session mode**: extract from verified **teacher prose**, `taught` summaries, and `check` explanations (not learner guesses/errors). Focus on the load-bearing ideas arguments run through; drop throwaway examples, notation glosses, and redundant restatements. Attach `messageId` when citing a logged `session note`.
+   - **Teaching-session mode**: extract from verified **teacher prose**, logged `session teach` summaries (exposition, visual models, worked examples, demonstrations, co-practice, inquiry, synthesis), `check`/`synthesis` explanations, and `session note` entries (never learner guesses or unverified errors). Focus on the load-bearing ideas arguments run through; drop throwaway examples, notation glosses, and redundant restatements. Attach `messageId` when citing a logged `session note`.
    - **Notes-import mode**: preserve substantive definitions, formulas, facts, claims, and stated derivations faithfully—even standalone facts without derivations—without inventing arguments the notes do not support.
 
 ### Stage 2 — Identity Audit (Multilingual BM25 Candidate Search)

@@ -118,6 +118,7 @@ class TestSkillCompliance(unittest.TestCase):
             ["init"],
             ["doctor"],
             ["session"],
+            ["session", "teach"],
             ["session", "resume"],
             ["session", "extract-context"],
             ["practice"],
