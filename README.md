@@ -8,7 +8,8 @@ Learn any subject deeply—programming, math, physics, history, law, medicine, l
 
 Most AI tutoring prompts fall into two traps: endless walls of text, or a rigid `"question → answer → explanation"` quiz loop. OpenTutor teaches the way a good mentor does:
 
-- **Adapts to the topic and your level.** Combines clear theory, visual diagrams, worked examples, live demonstrations, guided co-practice, exploratory inquiry, and targeted checks—never forcing every turn into a quiz.
+- **Adapts to the topic and your level.** Combines clear theory, visual diagrams (concreteness fading), annotated & faded worked examples, live demonstrations, guided co-practice, exploratory inquiry, and targeted checks—managing cognitive load for novices and fading scaffolding as mastery grows.
+- **Breaks the fluency illusion.** Tracks metacognitive calibration, seizes high-confidence errors with immediate refutational repair, calibrates practice toward the ~85% optimal-challenge zone, and turns session breaks into spaced warm-reactivation.
 - **Starts from where you are.** Quickly aligns on your goal and background (without quizzing beginners on things they don't know yet), then maps a short, focused roadmap.
 - **Works directly with your files.** Point it at local notes, PDFs, images, or code—no copy-pasting needed.
 - **Remembers what you learn.** Keeps your sessions, personal knowledge graph, and optional spaced-repetition cards locally in plain JSON/JSONL files.

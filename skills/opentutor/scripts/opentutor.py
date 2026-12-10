@@ -5,16 +5,18 @@ Implements OpenTutor's deterministic state and knowledge-graph machinery in pure
   - Adaptive teaching & calibration session state machine (probe -> plan -> teach)
     supporting multi-modal teaching beats (`session teach`: exposition, visual-model,
     worked-example, demonstration, co-practice, inquiry, synthesis, dialogue) alongside
-    pre-committed checks/prompts (`session pose` / `session answer`), derived plan-node
-    progress, pedagogical rhythm advisories, compact resume briefs, and disk-backed
-    extraction context.
+    pre-committed checks/prompts (`session pose` / `session answer`), metacognitive
+    calibration & hypercorrection detection, derived plan-node verification state,
+    ancestor-aware advancement & fluency-illusion advisories, spaced warm-reactivation
+    on resume, and disk-backed extraction context.
   - Bracket/quote-aware Mermaid DAG plan parser, cycle detector, structural
     analyzer, topological layer builder, and terminal-friendly ASCII/Unicode
     renderer.
   - Practice session state machine (recall / discrimination / composition),
-    single-active-problem gate, hint-ladder tracking (R0-R5), miss taxonomy,
-    interleaving diagnostics, mode-parity fresh-surface retest queue, and
-    stream-selection recommender.
+    single-active-problem gate, hint-ladder tracking (R0-R5), miss taxonomy with
+    structural-repair advisories, ~85% optimal-challenge zone telemetry, confusable
+    graph-neighbor suggestions, interleaving diagnostics, mode-parity fresh-surface
+    retest queue, and stream-selection recommender.
   - Append-only JSONL knowledge graph (propositions + joint-premise reasoning
     chains), birth-source clustering, multilingual word + stem-ngram + CJK
     BM25 candidate search for identity auditing, deterministic merge, and
@@ -68,7 +70,11 @@ TEACH_METHODS = (
     "dialogue",
 )
 DELIVERY_TEACH_METHODS = frozenset({"exposition", "visual-model", "worked-example", "demonstration"})
+INTERACTIVE_TEACH_METHODS = frozenset({"co-practice", "inquiry", "synthesis", "dialogue"})
 MASTERY_SIGNALS = ("solid", "developing", "fragile", "misconception")
+HYPERCORRECTION_CONFIDENCE = 75
+UNDERCONFIDENT_THRESHOLD = 60
+WARM_REACTIVATION_HOURS = 4.0
 PRACTICE_MODES = ("recall", "discrimination", "composition")
 MODE_RANK = {m: idx for idx, m in enumerate(PRACTICE_MODES)}
 PRACTICE_MODIFIERS = ("reverse", "discriminate", "probe-premises")
@@ -644,7 +650,7 @@ def derive_plan_statuses(plan: dict[str, Any] | None, steps: list[dict[str, Any]
 
 
 def compute_node_stats(plan: dict[str, Any] | None, steps: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Summarize per-plan-node teaching beats, modalities, prompts, and verdict breakdown."""
+    """Summarize per-plan-node teaching beats, modalities, prompts, verdicts, and verification state."""
     if not plan:
         return {}
     stats: dict[str, dict[str, Any]] = {}
@@ -660,6 +666,7 @@ def compute_node_stats(plan: dict[str, Any] | None, steps: list[dict[str, Any]])
             "verdicts": {},
             "lastCheckVerdict": None,
             "lastMasterySignal": None,
+            "verificationState": "upcoming",
         }
     for st in steps:
         if st.get("phase") != "teach" or st.get("status") == "dismissed":
@@ -678,6 +685,25 @@ def compute_node_stats(plan: dict[str, Any] | None, steps: list[dict[str, Any]])
             sig = st.get("masterySignal")
             if sig:
                 rec["lastMasterySignal"] = sig
+            ev = str(st.get("evidence", "")).strip()
+            if sig == "misconception":
+                rec["verificationState"] = "needs-repair"
+            elif sig == "fragile":
+                rec["verificationState"] = "developing"
+            elif sig == "solid":
+                if meth in INTERACTIVE_TEACH_METHODS or ev:
+                    rec["verificationState"] = "verified"
+                elif rec["verificationState"] in ("upcoming", "exposure-only"):
+                    rec["verificationState"] = "developing"
+            elif sig == "developing":
+                if rec["verificationState"] != "verified":
+                    rec["verificationState"] = "developing"
+            elif meth in INTERACTIVE_TEACH_METHODS:
+                if rec["verificationState"] in ("upcoming", "exposure-only"):
+                    rec["verificationState"] = "developing"
+            elif meth in DELIVERY_TEACH_METHODS:
+                if rec["verificationState"] == "upcoming":
+                    rec["verificationState"] = "exposure-only"
             continue
         if role == "predict":
             rec["predicts"] += 1
@@ -693,7 +719,79 @@ def compute_node_stats(plan: dict[str, Any] | None, steps: list[dict[str, Any]])
                 rec["verdicts"][v] = rec["verdicts"].get(v, 0) + 1
                 if role in ("check", "synthesis"):
                     rec["lastCheckVerdict"] = v
+                    if v == "correct":
+                        rec["verificationState"] = "verified"
+                    elif v == "partial":
+                        rec["verificationState"] = "developing"
+                    elif v in ("incorrect", "dont_know"):
+                        rec["verificationState"] = "needs-repair"
+                elif rec["verificationState"] in ("upcoming", "exposure-only"):
+                    rec["verificationState"] = "developing"
     return stats
+
+
+def classify_calibration(
+    confidence: int | None,
+    verdict: str,
+    q_format: str,
+    option_count: int = 0,
+) -> tuple[str | None, str | None]:
+    """Classify metacognitive calibration (hypercorrection window, underconfidence, chance guess)."""
+    if confidence is None or verdict in ("dismissed", "dont_know", "evaluated"):
+        return None, None
+    if q_format == "mc" and option_count >= 2 and confidence <= (100.0 / option_count):
+        return (
+            "chance-level-guess",
+            "Confidence is at or below chance (1/n) — treat as honest uncertainty, not mastery or a confident misconception.",
+        )
+    if verdict == "incorrect" and confidence >= HYPERCORRECTION_CONFIDENCE:
+        return (
+            "hypercorrection-window",
+            "High-confidence error (hypercorrection window): deliver immediate, crisp elaborated refutational feedback explaining why the intuitive model breaks before surprise fades.",
+        )
+    if verdict == "correct" and confidence < UNDERCONFIDENT_THRESHOLD:
+        return (
+            "underconfident-hit",
+            "Low-confidence correct answer: verify the underlying reasoning before treating this premise as a solid floor.",
+        )
+    if verdict == "correct" and confidence >= HYPERCORRECTION_CONFIDENCE:
+        return "well-calibrated-hit", None
+    if verdict == "incorrect" and confidence < UNDERCONFIDENT_THRESHOLD:
+        return "calibrated-gap", None
+    return "moderate-confidence", None
+
+
+def compute_calibration_summary(steps: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Aggregate metacognitive calibration signals across answered confidence-rated steps."""
+    counts = {
+        "ratedSteps": 0,
+        "wellCalibratedHits": 0,
+        "hypercorrectionErrors": 0,
+        "underconfidentHits": 0,
+        "chanceGuesses": 0,
+    }
+    for st in steps:
+        if st.get("status") != "answered":
+            continue
+        resp = st.get("response") or {}
+        conf = resp.get("confidence")
+        if conf is None:
+            continue
+        verdict = str(resp.get("verdict") or "")
+        opts = st.get("options") or []
+        sig, _ = classify_calibration(conf, verdict, str(st.get("format") or "free"), len(opts))
+        if sig is None:
+            continue
+        counts["ratedSteps"] += 1
+        if sig == "well-calibrated-hit":
+            counts["wellCalibratedHits"] += 1
+        elif sig == "hypercorrection-window":
+            counts["hypercorrectionErrors"] += 1
+        elif sig == "underconfident-hit":
+            counts["underconfidentHits"] += 1
+        elif sig == "chance-level-guess":
+            counts["chanceGuesses"] += 1
+    return counts if counts["ratedSteps"] > 0 else None
 
 
 def render_plan_ascii(plan: dict[str, Any], statuses: dict[str, Any]) -> str:
@@ -1390,6 +1488,56 @@ def merge_graph_findings(
     }
 
 
+def find_related_siblings(
+    graph: dict[str, Any],
+    target_id: str,
+    limit: int = 3,
+) -> list[dict[str, str]]:
+    """Find structurally related or confusable sibling propositions (shared chain context or birth source)."""
+    nodes_by_id = {n["id"]: n for n in graph.get("nodes", [])}
+    target = nodes_by_id.get(target_id)
+    if target is None:
+        return []
+    target_bs = birth_source_of(target)
+    target_prems: set[str] = set()
+    target_concs: set[str] = set()
+    scored: dict[str, tuple[int, str]] = {}
+
+    for ch in graph.get("chains", []):
+        prems = set(ch.get("premises", []))
+        conc = ch.get("conclusion")
+        if conc == target_id:
+            target_prems.update(prems)
+        if target_id in prems and isinstance(conc, str):
+            target_concs.add(conc)
+            for co in prems:
+                if co != target_id and co in nodes_by_id:
+                    scored.setdefault(co, (1, "co-premise"))
+
+    for ch in graph.get("chains", []):
+        prems = set(ch.get("premises", []))
+        conc = ch.get("conclusion")
+        if isinstance(conc, str) and conc != target_id and conc in nodes_by_id and (prems & target_prems):
+            prev = scored.get(conc)
+            if prev is None or 1 < prev[0]:
+                scored[conc] = (1, "shared-premise")
+        if conc in target_concs:
+            for p in prems:
+                if p != target_id and p in nodes_by_id:
+                    scored.setdefault(p, (2, "shared-conclusion"))
+
+    if target_bs:
+        for nid, node in nodes_by_id.items():
+            if nid != target_id and birth_source_of(node) == target_bs:
+                scored.setdefault(nid, (3, "same-source"))
+
+    ordered = sorted(scored.items(), key=lambda kv: (kv[1][0], kv[0]))[:limit]
+    return [
+        {"id": nid, "name": nodes_by_id[nid]["name"], "relation": rel}
+        for nid, (_, rel) in ordered
+    ]
+
+
 def resolve_target_id(target: str, nodes: list[dict[str, Any]]) -> str | None:
     cleaned = target.strip().strip('`"\'')
     if cleaned.startswith(":"):
@@ -1545,17 +1693,22 @@ def compute_practice_summary(
                     st["difficultyGuidance"] = "notch-up"
                 elif outcome == "solvedWithHints":
                     st["consecutiveMisses"] = 0
-                    if rung in ("R0", "R1"):
+                    if prob.get("missClass") == "structural":
+                        st["difficultyGuidance"] = "repair-foundation"
+                    elif rung in ("R0", "R1"):
                         st["difficultyGuidance"] = "hold"
                     else:
                         st["difficultyGuidance"] = "notch-down"
                 else:
                     st["consecutiveMisses"] += 1
-                    st["difficultyGuidance"] = (
-                        "switch-target-and-drop"
-                        if st["consecutiveMisses"] >= 2
-                        else "notch-down-or-drop-mode"
-                    )
+                    if prob.get("missClass") == "structural":
+                        st["difficultyGuidance"] = "repair-foundation"
+                    else:
+                        st["difficultyGuidance"] = (
+                            "switch-target-and-drop"
+                            if st["consecutiveMisses"] >= 2
+                            else "notch-down-or-drop-mode"
+                        )
 
         # Manage retest queue with mode parity and duplicate suppression.
         should_queue = (
@@ -1672,6 +1825,10 @@ def compute_practice_summary(
             "retestProblemId": matching_ret["problemId"] if matching_ret else None,
             "reason": reason,
         }
+        if graph:
+            siblings = find_related_siblings(graph, best_tid, limit=3)
+            if siblings:
+                recommended_next["confusableCandidates"] = siblings
     elif retest_queue:
         first_ret = retest_queue[0]
         recommended_next = {
@@ -1682,10 +1839,44 @@ def compute_practice_summary(
             "reason": "queued untagged fresh-surface retest",
         }
 
+    # Wilson et al. (2019) ~85% optimal-challenge zone check over the trailing concluded window.
+    evaluated_probs = [
+        p for p in problems if p.get("status") == "concluded" and p.get("outcome") != "dismissed"
+    ]
+    window = evaluated_probs[-4:]
+    recent_clean_rate: float | None = None
+    difficulty_zone = "calibrating"
+    zone_guidance: str | None = None
+    if len(window) >= 3:
+        clean_cnt = sum(1 for p in window if p.get("outcome") == "solved" and p.get("rung") is None)
+        struggle_cnt = sum(
+            1
+            for p in window
+            if p.get("outcome") in ("surrendered", "movedOn") or p.get("rung") in ("R3", "R4", "R5")
+        )
+        recent_clean_rate = round(clean_cnt / len(window), 2)
+        if len(window) >= 4 and clean_cnt == len(window):
+            difficulty_zone = "too-easy"
+            zone_guidance = (
+                "4+ consecutive clean solves (100%): push into the ~85% desirable-difficulty zone by "
+                "advancing mode, widening cue distance, or adding a reverse/probe-premises modifier."
+            )
+        elif struggle_cnt >= 3 or (len(window) == 3 and struggle_cnt >= 2 and clean_cnt == 0):
+            difficulty_zone = "too-hard"
+            zone_guidance = (
+                "High recent struggle rate (<50%): notch difficulty down, drop a mode, or run a brief "
+                "worked-example repair to restore productive challenge (~85% target)."
+            )
+        else:
+            difficulty_zone = "optimal"
+
     return {
         "totalConcluded": sum(1 for p in problems if p.get("status") == "concluded"),
         "activeProblemId": (active_problem_of(session) or {}).get("id"),
         "lastTargets": recent_targets,
+        "difficultyZone": difficulty_zone,
+        "recentCleanRate": recent_clean_rate,
+        "zoneGuidance": zone_guidance,
         "targetEvidence": target_stats,
         "retestQueue": retest_queue,
         "recommendedNext": recommended_next,
@@ -1958,9 +2149,20 @@ def build_compact_session_view(
 
     if rec.get("plan"):
         statuses = derive_plan_statuses(rec["plan"], steps)
+        node_stats = compute_node_stats(rec["plan"], steps)
         out["planStatuses"] = statuses
-        out["nodeStats"] = compute_node_stats(rec["plan"], steps)
+        out["nodeStats"] = node_stats
         out["planAscii"] = render_plan_ascii(rec["plan"], statuses)
+        out["unverifiedVisited"] = [
+            nid for nid in statuses["visited"] if node_stats.get(nid, {}).get("verificationState") == "exposure-only"
+        ]
+        out["needsRepairNodes"] = [
+            nid for nid, st in node_stats.items() if st.get("verificationState") == "needs-repair"
+        ]
+
+    cal_summary = compute_calibration_summary(steps)
+    if cal_summary:
+        out["calibration"] = cal_summary
 
     if rec.get("kind") == "practice":
         graph = load_graph(data_dir) if (rec.get("practice") or {}).get("targets") else None
@@ -1987,6 +2189,10 @@ def _render_compact_session_text(view: dict[str, Any]) -> str:
             lines.append(f"Learner profile: {lp_str}")
     if view.get("planAscii"):
         lines.append("\n" + view["planAscii"])
+    if view.get("needsRepairNodes"):
+        lines.append("Needs repair: " + ", ".join(view["needsRepairNodes"]))
+    if view.get("unverifiedVisited"):
+        lines.append("Visited without active check (delayed-retrieval candidates): " + ", ".join(view["unverifiedVisited"]))
     if view.get("recentMethods"):
         lines.append("\nRecent teaching trail: " + " -> ".join(view["recentMethods"]))
     if not view.get("openQuestion") and view.get("recentSteps"):
@@ -1996,6 +2202,15 @@ def _render_compact_session_text(view: dict[str, Any]) -> str:
             lines.append(
                 f"Last beat [{last_st['id']} | {last_st.get('method')}{sig} | node: {last_st.get('node_id') or '-'}]: {last_st.get('taught', '')}"
             )
+    wr = view.get("warmReactivation")
+    if wr and wr.get("recommended"):
+        lines.append(f"\nWarm reactivation: {wr['guidance']}")
+    cal = view.get("calibration")
+    if cal:
+        lines.append(
+            f"Calibration ({cal['ratedSteps']} rated): {cal['wellCalibratedHits']} well-calibrated, "
+            f"{cal['hypercorrectionErrors']} high-conf errors, {cal['underconfidentHits']} underconfident hits"
+        )
     if view.get("openQuestion"):
         oq = view["openQuestion"]
         lines.append(
@@ -2093,7 +2308,9 @@ def cmd_doctor(args: argparse.Namespace, data_dir: Path) -> None:
     # 3. Review store check
     review_targets = 0
     review_cues = 0
+    review_due_now = 0
     leeches = 0
+    now_dt = utc_now()
     try:
         store = load_review_store(data_dir)
         for tid, t in store["targets"].items():
@@ -2102,8 +2319,15 @@ def cmd_doctor(args: argparse.Namespace, data_dir: Path) -> None:
             review_cues += len(cues)
             if not cues:
                 warnings.append(f"Review target {tid} has 0 cues.")
-            if int((t.get("schedule") or {}).get("lapses", 0)) >= LEECH_LAPSE_THRESHOLD:
+            sched = t.get("schedule") or {}
+            if int(sched.get("lapses", 0)) >= LEECH_LAPSE_THRESHOLD:
                 leeches += 1
+            if cues and sched.get("state") != "new" and sched.get("due"):
+                try:
+                    if parse_iso(sched["due"]) <= now_dt:
+                        review_due_now += 1
+                except HarnessError:
+                    pass
     except HarnessError as exc:
         issues.append(str(exc))
 
@@ -2124,6 +2348,7 @@ def cmd_doctor(args: argparse.Namespace, data_dir: Path) -> None:
         "review": {
             "targets": review_targets,
             "cues": review_cues,
+            "dueNow": review_due_now,
             "leeches": leeches,
         },
         "issues": issues,
@@ -2138,7 +2363,8 @@ def cmd_doctor(args: argparse.Namespace, data_dir: Path) -> None:
             f"{len(d['sessions']['openItems'])} open item(s), {d['sessions']['unresolvedUncertainties']} unresolved uncertainty(s)",
             f"  Graph:    {d['graph']['propositions']} propositions, {d['graph']['chains']} chains, "
             f"{d['graph']['orphanedChainRefs']} orphaned ref(s)",
-            f"  Review:   {d['review']['targets']} targets, {d['review']['cues']} cues, {d['review']['leeches']} leech(es)",
+            f"  Review:   {d['review']['targets']} targets, {d['review']['cues']} cues, "
+            f"{d['review']['dueNow']} due now, {d['review']['leeches']} leech(es)",
         ]
         if d["issues"]:
             out.append("Issues:")
@@ -2287,6 +2513,14 @@ def cmd_session_show(args: argparse.Namespace, data_dir: Path) -> None:
 def cmd_session_resume(args: argparse.Namespace, data_dir: Path) -> None:
     rec = load_session(data_dir, args.session_id)
     prev_status = rec.get("status", "active")
+    prev_updated = rec.get("updatedAt", "")
+    elapsed_hours: float | None = None
+    if prev_updated:
+        try:
+            elapsed_hours = round(max(0.0, (utc_now() - parse_iso(prev_updated)).total_seconds() / 3600.0), 1)
+        except HarnessError:
+            elapsed_hours = None
+
     reopened = False
     if prev_status != "active":
         rec["status"] = "active"
@@ -2295,9 +2529,42 @@ def cmd_session_resume(args: argparse.Namespace, data_dir: Path) -> None:
         reopened = True
 
     view = build_compact_session_view(rec, data_dir, reveal=args.reveal)
+    warm_reactivation: dict[str, Any] | None = None
+    if (
+        elapsed_hours is not None
+        and elapsed_hours >= WARM_REACTIVATION_HOURS
+        and view.get("openQuestion") is None
+        and view.get("activeProblem") is None
+    ):
+        if rec.get("kind") == "teach" and rec.get("phase") == "teach" and rec.get("steps"):
+            ps = view.get("planStatuses") or {}
+            focus_nid = ps.get("current") or (ps.get("visited")[-1] if ps.get("visited") else None)
+            target_label = f"`{focus_nid}`" if focus_nid else "the previous core mechanism"
+            warm_reactivation = {
+                "recommended": True,
+                "elapsedHours": elapsed_hours,
+                "focusNodeId": focus_nid,
+                "guidance": (
+                    f"Spaced return ({elapsed_hours}h since last activity): open with a 1-turn cold recall "
+                    f"or quick transfer question on {target_label} before recapping — turns the break into spaced retrieval."
+                ),
+            }
+        elif rec.get("kind") == "practice" and (view.get("practiceSummary") or {}).get("totalConcluded", 0) > 0:
+            warm_reactivation = {
+                "recommended": True,
+                "elapsedHours": elapsed_hours,
+                "focusNodeId": None,
+                "guidance": (
+                    f"Spaced return ({elapsed_hours}h since last activity): open warm with a low-cue-distance "
+                    "recall demand (or queued retest) to reactivate memory before escalating."
+                ),
+            }
+
     view["ok"] = True
     view["previousStatus"] = prev_status
     view["reopened"] = reopened
+    view["elapsedHours"] = elapsed_hours
+    view["warmReactivation"] = warm_reactivation
     emit(view, args.format == "json", _render_compact_session_text)
 
 
@@ -2393,7 +2660,7 @@ def cmd_session_extract_context(args: argparse.Namespace, data_dir: Path) -> Non
 
 
 def _advancement_advisory(rec: dict[str, Any], target_node_id: str) -> str | None:
-    """Non-blocking advisory when moving forward off a node with an unresolved failed check or misconception."""
+    """Non-blocking advisory when building on an unresolved prerequisite or moving off a broken node."""
     plan = rec.get("plan")
     if not plan:
         return None
@@ -2405,35 +2672,44 @@ def _advancement_advisory(rec: dict[str, Any], target_node_id: str) -> str | Non
     ]
     if not prior_teach:
         return None
-    prev_node = prior_teach[-1]["node_id"]
-    if prev_node == target_node_id:
-        return None
-    if target_node_id in plan_ancestors(plan, prev_node):
-        return None
 
-    unresolved_reason: str | None = None
+    unresolved_by_node: dict[str, str] = {}
     for st in prior_teach:
-        if st.get("node_id") != prev_node:
-            continue
+        nid = st["node_id"]
         role = st.get("role")
         if role in ("check", "synthesis"):
             v = (st.get("response") or {}).get("verdict")
             if v in ("incorrect", "dont_know"):
-                unresolved_reason = f"last check on `{prev_node}` had verdict `{v}`"
+                unresolved_by_node[nid] = f"last check on `{nid}` had verdict `{v}`"
             elif v in ("correct", "partial"):
-                unresolved_reason = None
+                unresolved_by_node.pop(nid, None)
         elif role == "teach":
             sig = st.get("masterySignal")
             if sig == "misconception":
-                unresolved_reason = f"latest signal on `{prev_node}` flagged a misconception"
-            elif sig == "solid":
-                unresolved_reason = None
+                unresolved_by_node[nid] = f"latest signal on `{nid}` flagged a misconception"
+            elif sig == "solid" and (st.get("method") in INTERACTIVE_TEACH_METHODS or str(st.get("evidence", "")).strip()):
+                unresolved_by_node.pop(nid, None)
 
-    if unresolved_reason:
-        return (
-            f"Advancement advisory: {unresolved_reason}. "
-            "Verify that node landed (or repair downward) before building on top of it."
-        )
+    if not unresolved_by_node:
+        return None
+
+    # 1. Check whether any prerequisite ancestor of `target_node_id` is currently unresolved.
+    ancestors = plan_ancestors(plan, target_node_id)
+    for anc in sorted(ancestors):
+        if anc in unresolved_by_node:
+            return (
+                f"Advancement advisory: prerequisite `{anc}` is unresolved ({unresolved_by_node[anc]}). "
+                f"Verify `{anc}` landed (or repair downward) before building `{target_node_id}` on top of it."
+            )
+
+    # 2. Check moving laterally/forward off an immediately preceding broken node (unless repairing downward).
+    prev_node = prior_teach[-1]["node_id"]
+    if prev_node != target_node_id and target_node_id not in plan_ancestors(plan, prev_node):
+        if prev_node in unresolved_by_node:
+            return (
+                f"Advancement advisory: {unresolved_by_node[prev_node]}. "
+                "Verify that node landed (or repair downward) before building on top of it."
+            )
     return None
 
 
@@ -2554,7 +2830,14 @@ def cmd_session_teach(args: argparse.Namespace, data_dir: Path) -> None:
             if rn_s != node_id and rn_s not in related_nodes:
                 related_nodes.append(rn_s)
 
-    advisory = _advancement_advisory(rec, node_id) or _pedagogical_rhythm_advisory(rec, "teach", method)
+    fluency_advisory: str | None = None
+    if method in DELIVERY_TEACH_METHODS and mastery_signal == "solid" and not evidence:
+        fluency_advisory = (
+            f"Fluency-illusion advisory: delivery beat `{method}` marked `solid` without observed learner evidence — "
+            "verify via self-explanation, co-practice, or a delayed check before treating as solid mastery."
+        )
+
+    advisory = _advancement_advisory(rec, node_id) or fluency_advisory or _pedagogical_rhythm_advisory(rec, "teach", method)
     if rec["phase"] == "plan":
         rec["phase"] = "teach"
 
@@ -2793,6 +3076,13 @@ def cmd_session_answer(args: argparse.Namespace, data_dir: Path) -> None:
         else:
             verdict = "evaluated"
 
+    cal_signal, cal_advisory = classify_calibration(
+        confidence,
+        verdict,
+        str(active.get("format") or "free"),
+        len(active.get("options") or []),
+    )
+
     active["status"] = "dismissed" if dismissed else "answered"
     active["answeredAt"] = iso_now()
     active["response"] = {
@@ -2804,6 +3094,7 @@ def cmd_session_answer(args: argparse.Namespace, data_dir: Path) -> None:
         "readingThinking": reading_thinking,
         "mechanicalCorrect": mechanical_correct,
         "verdict": verdict,
+        "calibrationSignal": cal_signal,
         "diagnosis": diagnosis,
     }
     save_session(data_dir, rec)
@@ -2814,6 +3105,8 @@ def cmd_session_answer(args: argparse.Namespace, data_dir: Path) -> None:
             "questionId": active["id"],
             "verdict": verdict,
             "mechanicalCorrect": mechanical_correct,
+            "calibrationSignal": cal_signal,
+            "calibrationAdvisory": cal_advisory,
             "committedAnswer": active["correctAnswer"],
             "displayCorrectLetter": active.get("displayCorrectLetter"),
             "committedExplanation": active.get("explanation", ""),
@@ -2823,8 +3116,10 @@ def cmd_session_answer(args: argparse.Namespace, data_dir: Path) -> None:
         lambda d: (
             f"Recorded [{d['questionId']}] verdict={d['verdict']}"
             + (f" (MC letter {d['displayCorrectLetter']})" if d.get("displayCorrectLetter") else "")
+            + (f" | calibration={d['calibrationSignal']}" if d.get("calibrationSignal") else "")
             + f"\nCommitted answer: {d['committedAnswer']}"
             + (f"\nExplanation: {d['committedExplanation']}" if d.get("committedExplanation") else "")
+            + (f"\nCalibration advisory: {d['calibrationAdvisory']}" if d.get("calibrationAdvisory") else "")
         ),
     )
 
@@ -3185,6 +3480,12 @@ def cmd_practice_conclude(args: argparse.Namespace, data_dir: Path) -> None:
     graph = load_graph(data_dir) if (rec.get("practice") or {}).get("targets") else None
     summary = compute_practice_summary(rec, graph=graph)
     queued_now = any(item["problemId"] == prob["id"] for item in summary["retestQueue"])
+    repair_advisory = (
+        "Structural gap detected: pause drilling this target and offer a brief visual/worked-example repair "
+        "(or pivot to Teaching) before retesting on a fresh surface."
+        if miss_class == "structural"
+        else None
+    )
     emit(
         {
             "ok": True,
@@ -3196,6 +3497,9 @@ def cmd_practice_conclude(args: argparse.Namespace, data_dir: Path) -> None:
             "queuedForRetest": queued_now,
             "revealedSolution": prob["modelSolution"],
             "retestQueueCount": len(summary["retestQueue"]),
+            "difficultyZone": summary["difficultyZone"],
+            "zoneGuidance": summary["zoneGuidance"],
+            "repairAdvisory": repair_advisory,
             "recommendedNext": summary["recommendedNext"],
             "pauseReminder": "PAUSE LAW: Reveal solution and brief closing credit, then STOP. Do NOT pose the next problem until the learner explicitly asks to move on.",
         },
@@ -3204,8 +3508,10 @@ def cmd_practice_conclude(args: argparse.Namespace, data_dir: Path) -> None:
             f"Concluded {d['problemId']} | outcome={d['outcome']}"
             + (f" | rung={d['rung']}" if d.get("rung") else "")
             + (f" | miss={d['missClass']}" if d.get("missClass") else "")
-            + f" | retestQueue={d['retestQueueCount']}"
+            + f" | retestQueue={d['retestQueueCount']} | zone={d['difficultyZone']}"
             + f"\nModel solution:\n{d['revealedSolution']}"
+            + (f"\nRepair advisory: {d['repairAdvisory']}" if d.get("repairAdvisory") else "")
+            + (f"\nChallenge zone: {d['zoneGuidance']}" if d.get("zoneGuidance") else "")
             + f"\n\n{d['pauseReminder']}"
         ),
     )
@@ -3219,14 +3525,21 @@ def cmd_practice_status(args: argparse.Namespace, data_dir: Path) -> None:
     summary = compute_practice_summary(rec, graph=graph)
 
     def render_status(d: dict[str, Any]) -> str:
+        rate_s = f" (recent clean: {int(round(d['recentCleanRate'] * 100))}%)" if d.get("recentCleanRate") is not None else ""
         lines = [
-            f"Practice Status — {d['totalConcluded']} concluded | active: {d['activeProblemId'] or 'none'} | retest queue: {len(d['retestQueue'])}"
+            f"Practice Status — {d['totalConcluded']} concluded | active: {d['activeProblemId'] or 'none'} "
+            f"| retest queue: {len(d['retestQueue'])} | zone: {d['difficultyZone']}{rate_s}"
         ]
+        if d.get("zoneGuidance"):
+            lines.append(f"Zone guidance: {d['zoneGuidance']}")
         if d.get("recommendedNext"):
             rn = d["recommendedNext"]
             lines.append(
                 f"Recommended next: target={rn['target'] or '(untagged)'} | mode={rn['mode']} | difficulty={rn['difficultyGuidance']} ({rn['reason']})"
             )
+            if rn.get("confusableCandidates"):
+                cands_s = ", ".join(f"{c['name']} ({c['id']})" for c in rn["confusableCandidates"])
+                lines.append(f"Confusable/related rivals: {cands_s}")
         if d["targetEvidence"]:
             lines.append("\nTarget Evidence:")
             for tid, st in d["targetEvidence"].items():
@@ -3335,6 +3648,7 @@ def cmd_graph_inspect(args: argparse.Namespace, data_dir: Path) -> None:
 
     incoming = [format_chain(c) for c in graph["chains"] if c["conclusion"] == resolved]
     outgoing = [format_chain(c) for c in graph["chains"] if resolved in c["premises"]]
+    siblings = find_related_siblings(graph, resolved, limit=5)
     store = load_review_store(data_dir)
     rev_target = store["targets"].get(resolved)
 
@@ -3342,6 +3656,7 @@ def cmd_graph_inspect(args: argparse.Namespace, data_dir: Path) -> None:
         "proposition": node,
         "incomingChains": incoming,
         "outgoingChains": outgoing,
+        "relatedSiblings": siblings,
         "review": {
             "cueCount": len(rev_target.get("cues", [])) if rev_target else 0,
             "schedule": rev_target.get("schedule") if rev_target else None,
@@ -3364,6 +3679,9 @@ def cmd_graph_inspect(args: argparse.Namespace, data_dir: Path) -> None:
         if d["outgoingChains"]:
             lines.append("\nUsed to derive (outgoing chains):")
             lines.extend(f"  - [{c['id']}] {c['readable']}" for c in d["outgoingChains"])
+        if d.get("relatedSiblings"):
+            lines.append("\nRelated/confusable neighbors:")
+            lines.extend(f"  - {s['id']} | {s['name']} ({s['relation']})" for s in d["relatedSiblings"])
         rev = d["review"]
         if rev["cueCount"]:
             lines.append(
@@ -3692,12 +4010,17 @@ def cmd_review_due(args: argparse.Namespace, data_dir: Path) -> None:
         state = sched["state"]
         due_dt = parse_iso(sched["due"])
         cue = _select_cue(t)
+        retrievability: float | None = None
+        if state == "review" and sched.get("lastReview"):
+            elapsed_d = max(0.0, (now - parse_iso(sched["lastReview"])).total_seconds() / 86400.0)
+            retrievability = round(fsrs6_retrievability(elapsed_d, float(sched.get("stability", 0.1))), 3)
         card_out = {
             "targetId": tid,
             "name": t["name"],
             "decks": t["decks"],
             "state": state,
             "due": sched["due"],
+            "retrievability": retrievability,
             "cueId": cue["id"],
             "question": cue["question"],
             "answer": cue["answer"] if args.reveal else "(hidden until recall attempt)",
@@ -3743,7 +4066,9 @@ def cmd_review_due(args: argparse.Namespace, data_dir: Path) -> None:
             if not d["queue"]
             else f"Due Queue ({d['counts']['learningReady']} learning, {d['counts']['reviewDue']} review, {d['counts']['newAdmissible']} new):\n"
             + "\n".join(
-                f"  - [{c['targetId']}/{c['cueId']} | {c['state']}] {c['question']}"
+                f"  - [{c['targetId']}/{c['cueId']} | {c['state']}"
+                + (f" | R={int(round(c['retrievability'] * 100))}%" if c.get("retrievability") is not None else "")
+                + f"] {c['question']}"
                 for c in d["queue"]
             )
         ),

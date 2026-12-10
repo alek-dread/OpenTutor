@@ -8,7 +8,7 @@ The knowledge graph carries objective domain understanding across sessions and f
 - **Reasoning chains (`graph/chains.jsonl`)**: jointly-entailing arguments `premises[] ⇒ conclusion`. All premises in one chain work **together**; independent arguments for the same conclusion are separate chains.
 - **Two strict boundaries**:
   1. **No learner psychology or mastery scores.** Never store *"the learner understands X"* or confidence ratings—store *"X"*. A misconception discussed in a lesson enters only as its **true correction**.
-  2. **Standalone truth.** Strip all session/document scaffolding (*"Claim 3"*, *"As discussed above"*, *"Step 2"*). Every proposition must make complete sense to a reader who never saw the source.
+  2. **Standalone truth with explicit scope boundaries.** Strip all session/document scaffolding (*"Claim 3"*, *"As discussed above"*, *"Step 2"*). Every proposition must make complete sense to a reader who never saw the source, and include its applicability condition whenever a law or model has a boundary (*"Under condition C, X implies Y"* rather than an overgeneralized rule). This directly powers future `probe-premises` and `discrimination` practice.
 
 ## 2. Entailment Discipline Across Disciplines
 
@@ -87,7 +87,7 @@ The deterministic merger automatically:
 
 - `graph sessions` — birth-source clusters (most recently updated first).
 - `graph propositions [--session <id>] [--full]` — compact names (Prober view) or full statements + aliases.
-- `graph inspect <node-id-or-name>` — full neighborhood view: statement, aliases, provenance, incoming derivations, outgoing uses, and attached review cues.
+- `graph inspect <node-id-or-name>` — full neighborhood view: statement, aliases, provenance, incoming derivations, outgoing uses, `relatedSiblings` (structurally related/confusable neighbors for `discrimination` practice and contrast cues), and attached review cues.
 - `graph chains [--node <id>] [--session <id>]` — readable `Premise A ∧ Premise B ⇒ Conclusion` derivations.
 - `graph find "*term*"` — case-insensitive substring or wildcard search across names, alternate names, statements, and aliases.
 - `graph stats` — overall counts of propositions, chains, foundations, standalone nodes, and orphaned-reference warnings.

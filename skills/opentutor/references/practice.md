@@ -19,7 +19,7 @@ Material arrives in two first-class ways:
    python3 -B <skill-dir>/scripts/opentutor.py session new --kind practice --title "<topic>" --targets "n_1,n_2,n_3"
    ```
 2. **Free-form / Outside problem**: a topic in the learner's own words, course material, files/PDFs (read directly with `read_file`), or a specific problem they brought. Omit `--targets` (untagged problems stand on their own).
-   - When the learner brings an **outside problem**: solve and commit `modelSolution` via `practice pose` first, run the same working-trace + R0–R5 hint ladder + Pause Law, and after concluding offer 1–2 fresh-surface transfer demands on the same underlying principle if they want to continue.
+   - When the learner brings an **outside problem** (homework, bug, proof, case): solve and commit `modelSolution` via `practice pose` first, then run the working-trace + R0–R5 hint ladder + Pause Law. **Protect cognitive ownership (anti-cognitive-surrender)**: if the learner asks you to "just solve it," briefly note why generating even the first decision locks in retention and offer a crisp `R0`/`R1` entry nudge or faded setup; reveal a full worked walkthrough only if they explicitly choose to switch to a worked-example teaching mode. After concluding, offer 1–2 fresh-surface transfer demands on the same underlying principle if they want to continue.
 
 **Law**: As soon as material exists, pose the first problem immediately—at most one short orientation line before it. Never run a warm-up interview; calibrate through the opening problems.
 
@@ -44,17 +44,22 @@ Optional **demand modifiers** (applicable to any mode):
 
 Before every problem, ask: *What is the cheapest demand that maximally strengthens—or resolves the most uncertainty about—the weakest capability not yet demonstrated?*
 
-Inspect `practice status <session-id> --format text` (and `recommendedNext` returned by `practice conclude`) to stay aligned with deterministic stream tracking:
+Inspect `practice status <session-id> --format text` (and `recommendedNext` / `difficultyZone` returned by `practice conclude`) to stay aligned with deterministic stream tracking:
 - **Mode**: pick the cheapest mode not yet cleanly demonstrated for that target (`recall` → `discrimination` → `composition`). If a higher layer fails, drop back and test the lower layer.
 - **Retest mode parity**: dropping from `discrimination` down to `recall` after a miss checks the foundation, and does **not** clear the queued `discrimination` retest until `discrimination` (or higher) is cleanly solved on a fresh surface.
 - **Target**: prioritize **queued retests** (interleaved), **weakest first**, **most-served first** (premises feeding many chains in the graph), **least-recently-active first**.
-- **Interleave by default.** Never issue blocks of same-target problems—switching clears working memory so each return is genuine inactive retrieval.
+- **Interleave by default—especially confusable rivals.** Never issue blocks of same-target problems—switching clears working memory so each return is genuine inactive retrieval. Interleaving yields its largest gains when alternating **conceptually similar/confusable propositions** (use `confusableCandidates` surfaced by `practice status` and `relatedSiblings` from `graph inspect` to craft sharp `discrimination` contrasts).
 - **Fresh cue class.** Vary situation surfaces across demands to drive **schema induction** (transfer). Never re-ask a failed item in the same surface.
-- **Difficulty adjustment**:
-  - Clean solve (no hints) → notch difficulty up or advance mode.
-  - Solve with `R0`–`R1` hint → hold difficulty.
-  - Solve with `R3`–`R5` hint or miss → notch down and consider dropping a mode; queue fresh-surface retest.
-  - **Two consecutive misses** on concluded problems for the same target → switch targets next. Never switch away from an *active* problem just because of multiple attempts.
+- **Optimal challenge (~85% Rule) & Difficulty adjustment**:
+  - Watch `difficultyZone` in `practice status` / `practice conclude`:
+    - `too-easy` (4+ consecutive clean solves, 100%) → advance mode, widen cue distance, or add `reverse` / `probe-premises`.
+    - `too-hard` (<50% recent success / repeated heavy hints) → notch difficulty down, drop a mode, or insert a brief worked-example repair.
+  - Per-problem adjustments:
+    - Clean solve (no hints) → notch difficulty up or advance mode.
+    - Solve with `R0`–`R1` hint → hold difficulty.
+    - Solve with `R3`–`R5` hint or miss → notch down and consider dropping a mode; queue fresh-surface retest.
+    - **`structural` miss** (`repairAdvisory` / `difficultyGuidance: "repair-foundation"`) → stop drilling that target until a brief visual/worked-example repair (or Teaching pivot) restores the underlying schema.
+    - **Two consecutive misses** on concluded problems for the same target → switch targets next. Never switch away from an *active* problem just because of multiple attempts.
 
 ## 5. Posing a Problem (Commitment & Shortcut-Hunt Law)
 
@@ -93,18 +98,18 @@ Read every learner submission carefully to tell whether it is a **working trace 
 
 Extract **moves**, not just final text: which ideas deployed, in what order, and where the chain broke.
 
-- **Wrong claimed answer**:
-  1. State the verdict plainly (no softening).
-  2. Localize the **first break** without giving away the correction.
-  3. Give the smallest nudge that lets the learner make the next move, then **STOP and wait**.
+- **Wrong claimed answer (step-level feedback timing)**:
+  1. State the verdict plainly (no softening and no *"Yes, and..."* disguised corrections).
+  2. Localize the **first break** in their step sequence without giving away the correction.
+  3. Give the smallest nudge that lets the learner self-detect and make the next move (`R0`–`R2` before deeper rungs), then **STOP and wait**.
   4. A wrong attempt is **never** permission to unilaterally reveal the solution or end the problem. Stay while productive yield remains.
-- **Right claimed answer**: confirm plainly, credit the load-bearing moves crisply, and conclude.
+- **Right claimed answer**: confirm plainly, give crisp **process-level credit** naming the load-bearing moves (never empty ego-praise), and conclude.
 - **Classify every miss** when concluding:
   - `cue` — nothing came to mind
   - `discrimination` — a confusable rival won
   - `execution` — right concept, wrong application/step
   - `careless` — mechanical slip with intact reasoning
-  - `structural` — underlying mental model is missing or broken. During the post-problem pause, offer either a brief **worked-example / visual repair** before continuing practice, or a clean pivot to a Teaching session (`plan-and-teach.md`) so the learner isn't trapped grinding hints on unlearned foundations.
+  - `structural` — underlying mental model is missing or broken (`practice conclude` emits a `repairAdvisory`). On a **high-confidence structural misconception** or after surrender, immediately deliver crisp **elaborated refutational feedback** (why the intuitive model breaks + why the committed solution holds) while surprise is active, and during the pause offer either a brief **worked-example / visual repair** before continuing or a clean pivot to a Teaching session (`plan-and-teach.md`).
 
 ## 8. Concluding & The Pause Law
 
@@ -124,7 +129,7 @@ python3 -B <skill-dir>/scripts/opentutor.py practice conclude <session-id> --jso
 ```
 
 **THE PAUSE LAW (Non-Negotiable):**
-1. Reveal the pre-committed `modelSolution` verbatim (unless dismissed and learner declined reveal) plus a brief closing note on their work.
+1. Reveal the pre-committed `modelSolution` verbatim (unless dismissed and learner declined reveal) plus a brief process-level closing note on their work. Sparingly—after a surprising miss or tough transfer win, never on every problem—add one lightweight **metacognitive cue reflection** (*"What detail in the prompt will tip you off to spot this pattern next time?"*).
 2. **END YOUR TURN.** Never pose the next problem in the concluding turn.
 3. During the pause, answer any follow-up questions about the just-finished problem clearly (or do a brief micro-repair if a `structural` gap surfaced) and stop after each answer.
 4. Pose the next problem ONLY when the learner explicitly moves on (`"next"`, `"ready"`, `"another"`, etc.).

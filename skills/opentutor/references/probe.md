@@ -37,10 +37,11 @@ Choose the lightest calibration path that gives you real signal:
 
 - **Fast-track (0–1 turn)** — use when the learner explicitly states they are starting from scratch (*"I have zero background in X"*), asks for a foundational overview, OR already supplied rich baseline evidence (detailed prompt, attached code/notes, or strong prior graph coverage). Do **not** quiz a self-described beginner for 4 turns on material they just told you they don't know! Confirm the goal and any adjacent anchor they already know, then move straight to `probe-done` and Phase 2.
 - **Adaptive binary search (1–4 turns)** — use when the learner has partial, uneven, or self-reported mixed background where locating the real floor vs. ceiling avoids boring them with basics or losing them in advanced leaps:
+  - **Beware self-reported familiarity (illusion of competence).** *"I've seen X before"* often reflects passive recognition, not active command. Never ask *"Do you know X?"*—use a crisp, concrete scenario or diagnosis where competing mental models diverge.
   - Reason backward from the goal into key prerequisite **dependency strands**.
   - Start near the high end of what looks plausible; jump upward boldly on a crisp, well-reasoned hit, verify the *why* on a tentative guess, and step downward on a miss to locate solid ground.
-  - Prefer one concrete, realistic scenario or brief interpretation where different mental models diverge—never trivia, never bundling unrelated sub-questions.
-  - Keep the tone conversational and collegial. If the learner asks a quick clarifying question during calibration, answer briefly and naturally rather than stonewalling, while holding full teaching for Phase 3.
+  - Frame calibration misses constructively as **pretesting / schema activation** (never grades): attempting a diagnostic scenario primes attention for Phase 3 even when the learner misses or says *"IDK"*.
+  - Keep the tone conversational and collegial. If the learner asks a quick clarifying question during calibration, answer briefly and naturally rather than stonewalling, while holding full teaching for Phase 3. Also note any stated time/energy budget or depth preference (e.g., *applied intuition* vs. *formal derivation*) for `learnerProfile`.
 
 When posing a diagnostic probe question via `session pose` (commits answer/explanation privately; omit `nodeId` during probe; use `--shuffle` for MC):
 ```bash
@@ -76,10 +77,12 @@ Interpret all channels together (including **implicit confidence cues** such as 
 | Confident + sound reasoning + right | Solid floor established | Jump up or move to next untested strand |
 | Confident + right pick + confused reasoning | Fragile / coincidental match | Do not treat as floor; note fragile premise |
 | Hesitant (<60% or hedged prose) + right | Unstable / lucky understanding | Mark weak/uncertain; ground before building |
-| Confident + wrong | Active misconception | Record exact wrong model; target explicitly in teaching |
-| Hesitant + wrong | Gap or near-miss | Record ceiling; step down only if the plan depends on it |
-| Confidence <= chance (`1/n`) on MC | Forced guess | Treat as honest doubt, not confident error |
+| Confident + wrong (`hypercorrection-window`) | Active misconception | Record exact wrong model as a prime conceptual-change target for Phase 3 (give a 1-line honest note if helpful; reserve full refutational repair for Phase 3) |
+| Hesitant + wrong (`calibrated-gap`) | Gap or near-miss | Record ceiling; step down only if the plan depends on it |
+| Confidence <= chance (`1/n`) on MC (`chance-level-guess`) | Forced guess | Treat as honest doubt, not confident error |
 | `"I don't know"` (`dontKnow: true`) | Clean boundary of current knowledge | Honest gap, never an error (`verdict: "dont_know"`); record ceiling |
+
+*(The engine's `session answer` automatically classifies numeric `confidence` + `verdict` into `calibrationSignal` and surfaces `calibrationAdvisory` when a hypercorrection window, underconfident hit, or chance-level guess appears.)*
 
 ## 5. Hand Off Smoothly to Planning
 

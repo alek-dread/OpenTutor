@@ -1536,8 +1536,291 @@ class TestBackwardCompatibilityV1(EngineTestBase):
             json.dumps({"answer": "Нет, у A нет записи на #305 в page table", "confidence": 85, "verdict": "correct"}),
         )
         self.assertEqual(ans["verdict"], "correct")
+        self.assertEqual(ans["calibrationSignal"], "well-calibrated-hit")
         ext = self.run_json("session", "extract-context", "sess_legacy001")
         self.assertEqual(len(ext["verifiedSteps"]), 2)
+
+
+class TestEvidenceBasedPedagogyUpgrades(EngineTestBase):
+    def test_metacognitive_calibration_hypercorrection_and_summary(self) -> None:
+        sid = self.run_json("session", "new", "--kind", "teach", "--title", "Calibration Test")["sessionId"]
+
+        # 1. High-confidence error -> hypercorrection-window + advisory
+        self.run_json(
+            "session", "pose", sid, "--json",
+            json.dumps({"format": "free", "question": "Q1", "correctAnswer": "A1"}),
+        )
+        a1 = self.run_json(
+            "session", "answer", sid, "--json",
+            json.dumps({"answer": "Wrong model", "confidence": 90, "verdict": "incorrect"}),
+        )
+        self.assertEqual(a1["calibrationSignal"], "hypercorrection-window")
+        self.assertIsNotNone(a1["calibrationAdvisory"])
+        self.assertIn("hypercorrection", a1["calibrationAdvisory"].lower())
+
+        # 2. Low-confidence correct -> underconfident-hit + advisory
+        self.run_json(
+            "session", "pose", sid, "--json",
+            json.dumps({"format": "free", "question": "Q2", "correctAnswer": "A2"}),
+        )
+        a2 = self.run_json(
+            "session", "answer", sid, "--json",
+            json.dumps({"answer": "Right guess", "confidence": 45, "verdict": "correct"}),
+        )
+        self.assertEqual(a2["calibrationSignal"], "underconfident-hit")
+        self.assertIsNotNone(a2["calibrationAdvisory"])
+
+        # 3. MC confidence <= chance (1/3 = 33.3%) -> chance-level-guess
+        p3 = self.run_json(
+            "session", "pose", sid, "--json",
+            json.dumps({
+                "format": "mc",
+                "question": "Q3",
+                "options": [
+                    {"value": "a", "label": "Opt A"},
+                    {"value": "b", "label": "Opt B"},
+                    {"value": "c", "label": "Opt C"},
+                ],
+                "explanation": "A holds.",
+                "correctAnswer": "a",
+            }),
+        )
+        letter_a = next(o["letter"] for o in p3["options"] if o["label"] == "Opt A")
+        a3 = self.run_json(
+            "session", "answer", sid, "--json",
+            json.dumps({"answer": letter_a, "confidence": 30}),
+        )
+        self.assertEqual(a3["verdict"], "correct")
+        self.assertEqual(a3["calibrationSignal"], "chance-level-guess")
+        self.assertIsNotNone(a3["calibrationAdvisory"])
+
+        # 4. Well-calibrated high-confidence hit
+        self.run_json(
+            "session", "pose", sid, "--json",
+            json.dumps({"format": "free", "question": "Q4", "correctAnswer": "A4"}),
+        )
+        a4 = self.run_json(
+            "session", "answer", sid, "--json",
+            json.dumps({"answer": "Solid", "confidence": 85, "verdict": "correct"}),
+        )
+        self.assertEqual(a4["calibrationSignal"], "well-calibrated-hit")
+        self.assertIsNone(a4["calibrationAdvisory"])
+
+        compact = self.run_json("session", "show", sid, "--compact")
+        self.assertEqual(compact["calibration"]["ratedSteps"], 4)
+        self.assertEqual(compact["calibration"]["hypercorrectionErrors"], 1)
+        self.assertEqual(compact["calibration"]["underconfidentHits"], 1)
+        self.assertEqual(compact["calibration"]["chanceGuesses"], 1)
+        self.assertEqual(compact["calibration"]["wellCalibratedHits"], 1)
+
+        _, txt, _ = self.run_cli("--format", "text", "session", "show", sid, "--compact")
+        self.assertIn("Calibration (4 rated):", txt)
+
+    def test_fluency_illusion_guard_unverified_visited_and_ancestor_advancement(self) -> None:
+        sid = self.run_json("session", "new", "--kind", "teach", "--title", "DAG Integrity")["sessionId"]
+        self.run_json("session", "probe-done", sid, "--json", json.dumps({"strands": [{"strand": "s", "assessment": "a"}]}))
+        self.run_json(
+            "session", "plan", sid, "--mermaid",
+            "graph TD\n  root-a[Root A] --> child-c[Child C]\n  root-b[Root B] --> child-c",
+        )
+
+        # Marking passive delivery beat `solid` without observed learner evidence triggers Fluency-illusion advisory
+        t_fluency = self.run_json(
+            "session", "teach", sid,
+            "--node", "root-a",
+            "--method", "exposition",
+            "--summary", "Explained Root A cleanly.",
+            "--mastery", "solid",
+        )
+        self.assertIsNotNone(t_fluency["advisory"])
+        self.assertIn("Fluency-illusion advisory", t_fluency["advisory"])
+
+        # Pure delivery beat on root-b -> exposure-only
+        self.run_json(
+            "session", "teach", sid,
+            "--node", "root-b",
+            "--method", "visual-model",
+            "--summary", "Diagram of Root B.",
+        )
+
+        # Fail check on root-a
+        self.run_json(
+            "session", "pose", sid, "--json",
+            json.dumps({"role": "check", "nodeId": "root-a", "format": "free", "question": "Check A", "correctAnswer": "Ans A"}),
+        )
+        self.run_json("session", "answer", sid, "--json", json.dumps({"answer": "wrong", "verdict": "incorrect"}))
+
+        # Sidestep via dialogue on sibling root-b (prev_node becomes root-b, NOT root-a)
+        self.run_json(
+            "session", "teach", sid,
+            "--node", "root-b",
+            "--method", "dialogue",
+            "--summary", "Answered side question on Root B.",
+        )
+
+        # Now jumping to child-c MUST still fire ancestor-aware Advancement advisory for unresolved `root-a`!
+        t_child = self.run_json(
+            "session", "teach", sid,
+            "--node", "child-c",
+            "--method", "exposition",
+            "--summary", "Start Child C.",
+        )
+        self.assertIsNotNone(t_child["advisory"])
+        self.assertIn("prerequisite `root-a`", t_child["advisory"])
+
+        # Check compact view exposes verification states & needsRepairNodes
+        compact = self.run_json("session", "show", sid, "--compact")
+        self.assertEqual(compact["nodeStats"]["root-a"]["verificationState"], "needs-repair")
+        self.assertEqual(compact["nodeStats"]["root-b"]["verificationState"], "developing")
+        self.assertEqual(compact["nodeStats"]["child-c"]["verificationState"], "exposure-only")
+        self.assertIn("root-a", compact["needsRepairNodes"])
+
+        # Repair root-a cleanly with a check -> moves to verified; moving to child-c now clears advisory; child-c visited exposure-only!
+        self.run_json(
+            "session", "pose", sid, "--json",
+            json.dumps({"role": "check", "nodeId": "root-a", "format": "free", "question": "Fresh A", "correctAnswer": "Ans A"}),
+        )
+        self.run_json("session", "answer", sid, "--json", json.dumps({"answer": "right", "verdict": "correct"}))
+        compact2 = self.run_json("session", "show", sid, "--compact")
+        self.assertEqual(compact2["nodeStats"]["root-a"]["verificationState"], "verified")
+        self.assertIn("child-c", compact2["unverifiedVisited"])
+
+        t_child_ok = self.run_json(
+            "session", "teach", sid,
+            "--node", "child-c",
+            "--method", "co-practice",
+            "--summary", "Worked through Child C together.",
+            "--mastery", "solid",
+        )
+        self.assertIsNone(t_child_ok["advisory"])
+
+    def test_spaced_return_warm_reactivation_on_resume(self) -> None:
+        sid = self.run_json("session", "new", "--kind", "teach", "--title", "Spaced Return")["sessionId"]
+        self.run_json("session", "probe-done", sid, "--json", json.dumps({"strands": [{"strand": "s", "assessment": "a"}]}))
+        self.run_json("session", "plan", sid, "--mermaid", "graph TD\n  node-1[Core Idea] --> node-2[Next Idea]")
+        self.run_json(
+            "session", "teach", sid,
+            "--node", "node-1",
+            "--method", "worked-example",
+            "--summary", "Walked through Core Idea.",
+        )
+        self.run_json("session", "close", sid, "--pause")
+
+        # Immediate resume (< 4h) -> no warm reactivation nudge
+        res_fast = self.run_json("session", "resume", sid)
+        self.assertIsNone(res_fast["warmReactivation"])
+
+        # Simulate 18 hours passing since last activity
+        self.run_json("session", "close", sid, "--pause")
+        spath = self.data_dir / "sessions" / f"{sid}.json"
+        raw = json.loads(spath.read_text(encoding="utf-8"))
+        raw["updatedAt"] = ot.iso_now(ot.utc_now() - timedelta(hours=18))
+        spath.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        res_spaced = self.run_json("session", "resume", sid)
+        self.assertIsNotNone(res_spaced["warmReactivation"])
+        self.assertTrue(res_spaced["warmReactivation"]["recommended"])
+        self.assertGreaterEqual(res_spaced["elapsedHours"], 17.5)
+        self.assertEqual(res_spaced["warmReactivation"]["focusNodeId"], "node-1")
+
+        # Also check text output surfaces warm reactivation cleanly
+        raw = json.loads(spath.read_text(encoding="utf-8"))
+        raw["updatedAt"] = ot.iso_now(ot.utc_now() - timedelta(hours=24))
+        spath.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        _, res_txt, _ = self.run_cli("--format", "text", "session", "resume", sid)
+        self.assertIn("Warm reactivation:", res_txt)
+
+    def test_practice_challenge_zone_structural_repair_and_confusable_siblings(self) -> None:
+        m = self.run_json(
+            "graph", "merge", "--source", "sess_sib", "--label", "Siblings",
+            "--json", json.dumps({
+                "propositions": [
+                    {"id": "p1", "name": "Hard Link", "statement": "A hard link shares the same inode."},
+                    {"id": "p2", "name": "Symlink", "statement": "A symlink stores a path string in its own inode."},
+                    {"id": "p3", "name": "Unlink Semantics", "statement": "Unlink removes a dentry; hard links survive while symlinks dangle."},
+                ],
+                "chains": [{"premises": ["p1", "p2"], "conclusion": "p3"}],
+            }),
+        )
+        n1, n2 = m["idMap"]["p1"], m["idMap"]["p2"]
+
+        # `graph inspect` surfaces co-premise neighbor as relatedSibling
+        insp = self.run_json("graph", "inspect", n1)
+        sib_ids = [s["id"] for s in insp["relatedSiblings"]]
+        self.assertIn(n2, sib_ids)
+
+        sid = self.run_json(
+            "session", "new", "--kind", "practice", "--title", "Links", "--targets", f"{n1},{n2}"
+        )["sessionId"]
+
+        st0 = self.run_json("practice", "status", sid)
+        self.assertEqual(st0["difficultyZone"], "calibrating")
+        self.assertTrue(len(st0["recommendedNext"].get("confusableCandidates", [])) >= 1)
+
+        # 4 consecutive clean solves -> difficultyZone == "too-easy" (100% > 85% target)
+        for i in range(4):
+            tgt = n1 if i % 2 == 0 else n2
+            self.run_json(
+                "practice", "pose", sid, "--json",
+                json.dumps({"mode": "recall", "targets": [tgt], "statement": f"P{i}", "modelSolution": f"S{i}"}),
+            )
+            c = self.run_json(
+                "practice", "conclude", sid, "--json",
+                json.dumps({"outcome": "solved", "verdict": "Clean."}),
+            )
+        self.assertEqual(c["difficultyZone"], "too-easy")
+        self.assertIsNotNone(c["zoneGuidance"])
+
+        # Structural miss -> emits repairAdvisory and sets target difficultyGuidance to repair-foundation
+        self.run_json(
+            "practice", "pose", sid, "--json",
+            json.dumps({"mode": "discrimination", "targets": [n1], "statement": "Hard vs Sym", "modelSolution": "Sol"}),
+        )
+        c_str = self.run_json(
+            "practice", "conclude", sid, "--json",
+            json.dumps({"outcome": "surrendered", "verdict": "Missing inode model.", "missClass": "structural", "retest": True}),
+        )
+        self.assertIsNotNone(c_str["repairAdvisory"])
+        st_mid = self.run_json("practice", "status", sid)
+        self.assertEqual(st_mid["targetEvidence"][n1]["difficultyGuidance"], "repair-foundation")
+
+        # 2 more surrenders -> trailing window has 3 struggles -> difficultyZone == "too-hard"
+        for i in range(2):
+            self.run_json(
+                "practice", "pose", sid, "--json",
+                json.dumps({"mode": "recall", "targets": [n2], "statement": f"Hard {i}", "modelSolution": "Sol"}),
+            )
+            c_hard = self.run_json(
+                "practice", "conclude", sid, "--json",
+                json.dumps({"outcome": "surrendered", "verdict": "Stuck.", "missClass": "cue", "retest": True}),
+            )
+        self.assertEqual(c_hard["difficultyZone"], "too-hard")
+        self.assertIsNotNone(c_hard["zoneGuidance"])
+
+    def test_review_retrievability_and_doctor_due_count(self) -> None:
+        t0 = datetime(2026, 1, 1, 9, 0, tzinfo=timezone.utc)
+        added = self.run_json(
+            "review", "add-cue", "--json",
+            json.dumps({"propositionId": "n_r1", "name": "Test Prop", "question": "Q?", "answer": "A."}),
+        )
+        cid = added["added"][0]["cueId"]
+        # Graduate immediately with 'easy' -> review state due in several days
+        r1 = self.run_json("review", "rate", "n_r1", "--cue", cid, "--rating", "easy", "--now", ot.iso_now(t0))
+        due_dt = ot.parse_iso(r1["schedule"]["due"])
+
+        # Query due slightly past due date -> retrievability is computed (around 0.85-0.91)
+        due_res = self.run_json("review", "due", "--now", ot.iso_now(due_dt + timedelta(hours=2)))
+        self.assertEqual(len(due_res["queue"]), 1)
+        ret = due_res["queue"][0]["retrievability"]
+        self.assertIsNotNone(ret)
+        self.assertGreater(ret, 0.5)
+        self.assertLess(ret, 1.0)
+
+        # Since t0 is in Jan 2026 (past relative to current wall clock), doctor reports dueNow == 1
+        doc = self.run_json("doctor")
+        self.assertEqual(doc["review"]["dueNow"], 1)
+        _, doc_txt, _ = self.run_cli("--format", "text", "doctor")
+        self.assertIn("1 due now", doc_txt)
 
 
 if __name__ == "__main__":
