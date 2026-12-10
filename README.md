@@ -1,86 +1,93 @@
-# OpenTutor — Universal Adaptive Learning Agent Skill
+# OpenTutor
 
-**OpenTutor** is a zero-dependency, universal [Agent Skills](https://agentskills.io) package built for **Antigravity CLI** (and compatible Agent Skills clients). It delivers deep, adaptive, multi-modal tutoring—paired with a deterministic session engine, inactive-retrieval practice, a persistent proposition and reasoning-chain knowledge graph, and FSRS-6 spaced recall scheduling—without requiring a separate desktop app, web server, database, or external dependencies.
+A personal AI tutor built as an [Agent Skill](https://agentskills.io) for **Antigravity CLI** and compatible coding/terminal agents.
 
-## Why OpenTutor
+Learn any subject deeply—programming, math, physics, history, law, medicine, languages, or music—with zero external dependencies and all progress saved locally on your machine.
 
-Most AI tutoring prompts fall into one of two traps: passive walls of text, or a monotonous, fragmented `"question → answer → explanation"` quiz treadmill. OpenTutor v2.0 avoids both extremes by adapting the teaching method to the **nature of the material**, the **learner's level and cognitive load**, and **pedagogical purpose**:
+## Why OpenTutor?
 
-1. **Calibrate Proportionally (Baseline & Goal)**: Checks your prior knowledge graph and local files first, frames a concrete learning goal, and calibrates depth proportionally to what is actually unknown—fast-tracking (0–1 turn) when your starting point is already clear, or using brisk binary-search probes (1–4 turns) across dependency strands when mapping uneven prior knowledge.
-2. **Plan (Minimal Dependency DAG Roadmap)**: Builds the smallest dependency graph from your current floor to the goal, stress-tests every root to ensure caveat-free foundations (or explicitly scoped foundational models), validates acyclicity, permanent slugs, and connectivity, and renders a terminal-friendly layered ASCII roadmap. Nodes are **conceptual landmarks** (not rigid micro-turns), and the map adapts silently mid-lesson whenever live thinking reveals a different boundary.
-3. **Teach Adaptively (Multi-Modal Repertoire — No Rigid Cycle)**:
-   - **Coherent Theoretical Exposition (`exposition`)**: Uninterrupted, logically structured conceptual arcs and derivations with advance organizers—never chopped into artificial quiz fragments.
-   - **Visual & Intuitive Models (`visual-model`)**: ASCII/Unicode diagrams, state/memory layouts, timelines, multiple representations, and explicitly bounded analogies.
-   - **Annotated Worked Examples (`worked-example`)**: Complete walkthroughs exposing expert decision-making, invariant checks, and avoided traps before demanding cold performance.
-   - **Live Demonstrations & Contrasting Cases (`demonstration`)**: Step-by-step execution traces, side-by-side minimal pairs differing in one critical variable, annotated primary sources, and minimal non-destructive live CLI/code experiments.
-   - **Guided Co-Practice (`co-practice`)**: Collaborative problem-solving with faded scaffolding bridging worked examples to independence.
-   - **Exploratory & Discovery Learning (`inquiry`)**: Posing genuine anomalies, puzzles, or *"what if?"* experiments to hypothesize, test, and crystallize principles when prerequisites are held.
-   - **Strategic Verification & Consolidation (`check` / `synthesis`)**: Purposeful, pre-committed checks placed at load-bearing milestones, scaffolding fade-out, suspected fragility, or capstone synthesis—varying forms (application, bug/fallacy diagnosis, counterfactual perturbation, Feynman explain-back, discrimination, MC) with honest grading and contrastive-counterfactual repair for sticky misconceptions.
-4. **Independent Practice (Inactive-State Retrieval)**: Separate practice sessions draw from your knowledge graph (`graph inspect` neighborhood awareness), files, free-form topics, or outside problems. Moves straight into interleaved problems across three prerequisite-ordered modes (**Recall → Discrimination → Composition**) with three modifiers (**reverse**, **discriminate**, **probe-premises**), an **R0–R5 hint ladder**, a 5-class miss taxonomy (with clean micro-repair or Teach pivot on structural gaps), strict **Pause Law**, deterministic next-demand recommendations, and **mode-parity fresh-surface retests**.
-5. **Persistent Knowledge Graph & Notes Import**: Objective, standalone propositions and jointly-entailing reasoning chains (`premises[] ⇒ conclusion`) stored as plain human-inspectable JSONL. Uses a 3-stage pipeline: **Digest-Aware Extraction** (compiling both multi-modal `session teach` beats and verified checks via disk-backed `session extract-context`) **→ Multilingual BM25 Identity Audit** (word + stem-ngram + CJK tokenization) **→ Deterministic Merge & Cycle-Safe Chain Simplification** (`prefer-fewest-premises` + strict `ancestry-cover`).
-6. **Spaced Recall Review (FSRS-6)**: Optional proposition-level cue cards scheduled with deterministic FSRS-6, automatic multi-cue rotation, cue maintenance (`list` / `remove-cue`), and leech detection (`lapses >= 4`).
-7. **Universal Across Disciplines**: Designed from the ground up for STEM, humanities, law, philosophy, medicine, languages, music, and practical skills.
+Most AI tutoring prompts fall into two traps: endless walls of text, or a rigid `"question → answer → explanation"` quiz loop. OpenTutor teaches the way a good mentor does:
 
-## Architecture
+- **Adapts to the topic and your level.** Combines clear theory, visual diagrams, worked examples, live demonstrations, guided co-practice, exploratory inquiry, and targeted checks—never forcing every turn into a quiz.
+- **Starts from where you are.** Quickly aligns on your goal and background (without quizzing beginners on things they don't know yet), then maps a short, focused roadmap.
+- **Works directly with your files.** Point it at local notes, PDFs, images, or code—no copy-pasting needed.
+- **Remembers what you learn.** Keeps your sessions, personal knowledge graph, and optional spaced-repetition cards locally in plain JSON/JSONL files.
+- **Zero dependencies.** Runs on Markdown instructions plus a single Python 3 standard-library script (and falls back cleanly to plain files if Python isn't available).
 
-```text
-skills/opentutor/
-├── SKILL.md                      # Concise progressive-disclosure orchestrator (<150 lines)
-├── references/                   # Loaded on demand per mode
-│   ├── probe.md                  # Phase 1: Proportional baseline calibration & learner profile
-│   ├── plan-and-teach.md         # Phase 2 & 3: Minimal DAG roadmap & adaptive multi-modal pedagogy
-│   ├── practice.md               # Inactive-retrieval practice, R0-R5 hints, Pause Law, mode-parity retests
-│   ├── knowledge-graph.md        # 3-stage extraction, multilingual BM25 audit, merge & chain simplification
-│   └── review.md                 # Proposition->Cue design, FSRS-6 review loop, leech & cue maintenance
-└── scripts/
-    └── opentutor.py              # Single zero-dependency Python 3.10+ stdlib engine
-```
+## What You Can Do
 
-### Engine Command Overview
+Start with `/opentutor` or just ask naturally:
 
-- **`session`**: `new`, `list`, `show [--compact]`, `resume`, `extract-context`, `probe-done`, `plan`, `teach`, `pose`, `answer`, `note`, `close`
-- **`practice`**: `pose`, `hint`, `conclude`, `status`
-- **`graph`**: `sessions`, `propositions`, `inspect`, `chains`, `find`, `digest`, `candidates`, `merge`, `stats`
-- **`review`**: `add-cue`, `due`, `rate`, `stats`, `list`, `remove-cue`
-- **`init` / `doctor`**: initialize storage or run read-only integrity diagnostics across sessions, graph, and review stores.
+| Mode | What it does | Example prompts |
+| --- | --- | --- |
+| **Learn** | Builds a focused roadmap and teaches using the right mix of theory, visuals, examples, demos, co-practice, and checks | *"Teach me how Linux virtual memory works"*<br>*"Explain contract law from first principles"* |
+| **Practice** | Tests real recall and application with interleaved problems, gradual hints, and automatic retesting of weak spots | *"Let's practice what we learned last session"*<br>*"Help me solve the problems in `hw3.pdf`"* |
+| **Knowledge Graph** | Saves key ideas and reasoning links from lessons, Markdown notes, or PDFs into a local searchable graph | *"Save this session to my knowledge graph"*<br>*"Import my notes from `notes/biology.md`"* |
+| **Spaced Review** | Optional FSRS-6 flashcard review built from your concepts (only created when you ask) | *"Make review cards from today's lesson"*<br>*"Run my due reviews"* |
+| **Pause & Resume** | Pick up right where you left off in a new chat | *"Pause this lesson"*<br>*"Resume my last OpenTutor session"* |
 
-### Local Learning Data
+## Installation
 
-Persistent local learning records live in `~/.local/share/opentutor` (overrideable via `OPENTUTOR_DATA_DIR` or `--data-dir`), completely separate from the skill installation directory:
+### Antigravity CLI
 
-```text
-<data-dir>/
-├── sessions/<session-id>.json    # Session phases, plans, teaching beats, committed checks, practice evidence
-├── graph/
-│   ├── nodes.jsonl               # Append-only propositions & equivalence link appends
-│   ├── chains.jsonl              # Joint-premise reasoning chains (simplified deterministically)
-│   ├── sources.json              # Birth-source metadata (sessions & imported files)
-│   └── format.json               # Schema version stamp (v1, backward-compatible)
-└── review/cards.json             # Optional proposition-level FSRS-6 cues & schedules
-```
-
-If `python3` is unavailable in an environment, every pedagogical protocol still runs cleanly in plain-file fallback mode.
-
-## Installation & Upgrading in Antigravity CLI
-
-Install or upgrade `skills/opentutor` into your Antigravity CLI global skills folder (existing learning data in `~/.local/share/opentutor` is stored separately and preserved automatically):
+Clone the repo and copy `skills/opentutor` into your Antigravity CLI skills directory:
 
 ```bash
+git clone https://github.com/alek-dread/OpenTutor.git
+cd OpenTutor
 mkdir -p ~/.gemini/antigravity-cli/skills
 rm -rf ~/.gemini/antigravity-cli/skills/opentutor
 cp -r skills/opentutor ~/.gemini/antigravity-cli/skills/opentutor
 ```
 
-In a running Antigravity CLI session, refresh skills with `/skills reload` (or start a new session), then invoke directly via `/opentutor` or naturally ask to master, practice, import notes, resume a session, or review a subject.
+Then run `/skills reload` inside Antigravity CLI (or start a new session) and type `/opentutor`.
 
-Verify your installation and existing learning records at any time with:
+> **Upgrading?** Run the same `rm` + `cp` commands above—your learning data lives separately in `~/.local/share/opentutor` and is never overwritten.
+
+### Other Agent Skills Clients
+
+Copy `skills/opentutor/` into your client's skills folder. No extra packages, servers, or databases are required.
+
+## Where Your Data Lives
+
+All personal progress is stored locally in `~/.local/share/opentutor` (override with `OPENTUTOR_DATA_DIR`):
+
+```text
+~/.local/share/opentutor/
+├── sessions/        # Saved teaching and practice sessions
+├── graph/           # Your propositions, reasoning chains, and imported sources
+└── review/          # Optional spaced-repetition cards and schedules
+```
+
+Check your setup and data health anytime:
 
 ```bash
 python3 -B ~/.gemini/antigravity-cli/skills/opentutor/scripts/opentutor.py --format text doctor
 ```
 
-## Running Tests
+## Repository Layout
+
+```text
+skills/opentutor/
+├── SKILL.md                   # Core methodology & mode router
+├── references/                # Detailed guides loaded on demand
+│   ├── probe.md               # Baseline calibration & goal framing
+│   ├── plan-and-teach.md      # Roadmap planning & adaptive teaching methods
+│   ├── practice.md            # Independent retrieval practice & hints
+│   ├── knowledge-graph.md     # Extraction, deduplication & notes import
+│   └── review.md              # Spaced recall review (FSRS-6)
+└── scripts/
+    └── opentutor.py           # Zero-dependency Python 3 stdlib engine
+```
+
+## Development & Tests
+
+Run the full test suite (engine, end-to-end workflows, and Agent Skills compliance):
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## License
+
+[MIT](LICENSE)
